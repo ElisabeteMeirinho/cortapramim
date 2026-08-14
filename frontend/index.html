@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Corta Pra Mim — Editor IA</title>
+  <meta name="description" content="Transforme lives e vídeos longos em Shorts com IA." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="noise"></div>
+<aside class="sidebar">
+  <div class="brand" data-view="dashboard">
+    <div class="brand-mark">✂</div>
+    <div><strong>CORTA</strong><span>PRA MIM</span></div>
+  </div>
+  <nav>
+    <button class="nav active" data-view="dashboard">⌂ <span>Visão geral</span></button>
+    <button class="nav" data-view="videos">▶ <span>Vídeos</span></button>
+    <button class="nav" data-view="studio">✦ <span>Estúdio IA</span></button>
+    <button class="nav" data-view="approvals">✓ <span>Aprovações</span><b id="approvalBadge">2</b></button>
+    <button class="nav" data-view="schedule">◷ <span>Publicações</span></button>
+    <button class="nav" data-view="settings">⚙ <span>Configurações</span></button>
+  </nav>
+  <div class="sidebar-bottom">
+    <div class="meme-card"><small>MODO CORTA PRA MIM</small><strong>“Diretor, corta pra mim.”</strong><p>Espaço reservado para nosso easter egg sonoro 😏</p></div>
+    <button id="connectSide" class="connect-mini">◉ Conectar YouTube</button>
+  </div>
+</aside>
+
+<main>
+<header>
+  <div><p class="eyebrow">EDITOR AUTOMÁTICO DE CONTEÚDO</p><h1 id="pageTitle">Boa noite. O que vamos cortar hoje?</h1></div>
+  <div class="header-actions"><span id="apiStatus" class="status-dot">API</span><button id="connectTop" class="youtube-btn">▶ Conectar YouTube</button><div class="avatar">CP</div></div>
+</header>
+
+<section id="dashboard" class="view active">
+  <div class="hero panel">
+    <div class="hero-copy"><span class="pill">✦ CORTA PRA MIM AI</span><h2>Você grava.<br><em>A IA corta.</em></h2><p>Transforme uma live inteira em cortes prontos para publicar. A IA encontra os melhores momentos, cria título, descrição, capa e deixa tudo na sua aprovação.</p><div class="hero-actions"><button class="primary" data-view="studio">Criar cortes agora →</button><button class="ghost" data-view="videos">Ver meus vídeos</button></div></div>
+    <div class="hero-visual"><div class="scanner"></div><div class="video-frame"><div class="fake-face">▶</div><div class="caption"><b>“essa parte aqui vai virar Short...”</b></div></div><div class="ai-chip one">✦ MOMENTO FORTE <b>94%</b></div><div class="ai-chip two">9:16 · 00:42</div></div>
+  </div>
+  <div class="metrics">
+    <article><span>Conteúdos gerados</span><strong>38</strong><small>↑ 12 esta semana</small></article>
+    <article><span>Aguardando você</span><strong id="waitingMetric">2</strong><small>revisões pendentes</small></article>
+    <article><span>Tempo poupado</span><strong>11h</strong><small>estimativa mensal</small></article>
+    <article><span>Melhor corte</span><strong>94%</strong><small>score da IA</small></article>
+  </div>
+  <div class="grid-2">
+    <section class="panel"><div class="section-head"><div><small>FLUXO AUTOMÁTICO</small><h3>Da live ao Short</h3></div><span class="live-tag">● ATIVO</span></div><div class="flow"><div><i>01</i><b>Live termina</b><span>Detectamos o conteúdo</span></div><div><i>02</i><b>IA analisa</b><span>Encontra momentos fortes</span></div><div><i>03</i><b>Corta e empacota</b><span>Legenda + título + capa</span></div><div><i>04</i><b>Você aprova</b><span>Ou publicamos sozinhos</span></div></div></section>
+    <section class="panel"><div class="section-head"><div><small>CANAL</small><h3 id="channelName">Nenhum canal conectado</h3></div></div><div class="channel-state" id="channelState"><div class="yt-circle">▶</div><p>Conecte seu canal para trazer vídeos e lives.</p><button id="connectCard" class="primary">Conectar YouTube</button></div></section>
+  </div>
+</section>
+
+<section id="videos" class="view">
+  <div class="section-title"><div><p class="eyebrow">BIBLIOTECA</p><h2>Seus vídeos & lives</h2></div><button id="refreshVideos" class="ghost">↻ Atualizar</button></div>
+  <div class="tabs"><button class="tab active" data-filter="all">Todos</button><button class="tab" data-filter="live">Lives</button><button class="tab" data-filter="video">Vídeos</button></div>
+  <div id="videoGrid" class="video-grid"><div class="empty panel">Conecte o YouTube para carregar seus vídeos.</div></div>
+</section>
+
+<section id="studio" class="view">
+  <div class="section-title"><div><p class="eyebrow">ESTÚDIO IA</p><h2>O que a IA deve fazer?</h2></div></div>
+  <div class="studio-grid">
+    <form id="jobForm" class="panel form-card">
+      <label>Vídeo de origem<select id="sourceVideo" required><option value="">Selecione um vídeo</option></select></label>
+      <label>Arquivo original do vídeo <span class="beta-tag">NECESSÁRIO PARA GERAR A PRÉVIA</span><input id="sourceFile" type="file" accept="video/mp4,video/quicktime,video/webm,.mkv,.m4v" required><span class="field-help">O YouTube conecta o canal e traz a biblioteca. Para cortar de forma compatível com a API oficial, nesta versão você envia o arquivo original do vídeo selecionado.</span></label>
+      <div class="range-row"><label>Duração mínima<input id="minSec" type="number" min="10" max="180" value="25"><span>segundos</span></label><label>Duração máxima<input id="maxSec" type="number" min="10" max="180" value="55"><span>segundos</span></label></div>
+      <label>Quantidade de cortes<input id="quantity" type="range" min="1" max="20" value="5"><div class="range-value"><span>1</span><b id="qtyValue">5 cortes</b><span>20</span></div></label>
+      <label>O que priorizar?<select id="focus"><option>Melhores momentos</option><option>Momentos engraçados</option><option>Dicas e ensinamentos</option><option>Frases polêmicas</option><option>Momentos emocionais</option><option>Trechos com potencial viral</option><option value="keywords">Palavras-chave</option></select></label><label id="keywordField">Palavras-chave para procurar<input id="keywords" type="text" placeholder="Ex.: gato, Suspiro, Fúria, miado"><span>Separe por vírgulas. A análise poderá considerar fala, imagem e contexto.</span></label>
+      <div class="toggle-row"><div><b>Criar capa com IA</b><span>Thumbnail baseada no conteúdo</span></div><input id="thumbnail" type="checkbox" checked></div>
+      <div class="toggle-row"><div><b>Modo de aprovação</b><span>Você decide antes de publicar</span></div><select id="approval"><option value="manual">Manual</option><option value="automatic">Automático</option></select></div>
+      <button class="primary big" type="submit">✦ Mandar a IA cortar</button>
+    </form>
+    <aside class="panel preview-card"><small>PRESET</small><h3>Shorts inteligentes</h3><div class="phone"><div class="phone-video"><span>9:16</span><div class="phone-copy">A IA vai reenquadrar<br><b>quem estiver falando</b></div></div></div><ul><li>✓ Corte sem quebrar frases</li><li>✓ Legendas automáticas</li><li>✓ Gancho inicial</li><li>✓ Título + descrição + hashtags</li><li>✓ Briefing para thumbnail IA</li></ul></aside>
+  </div>
+</section>
+
+<section id="approvals" class="view"><div class="section-title"><div><p class="eyebrow">FILA DE CONTEÚDO</p><h2>Aprovações</h2><p class="muted">Assista ao corte antes de aprovar. A prévia é o arquivo que será usado na próxima etapa de publicação.</p></div></div><div id="jobList" class="job-list"></div></section>
+<div id="previewModal" class="preview-modal"><div class="preview-dialog panel"><button id="closePreview" class="preview-close">×</button><div class="preview-layout"><div class="preview-player"><video id="previewVideo" controls playsinline></video></div><div class="preview-details"><p class="eyebrow">PRÉVIA DO SHORT</p><h2 id="previewTitle">Corte</h2><div class="preview-stats"><span>Score IA <b id="previewScore">—</b></span><span>Duração <b id="previewDuration">—</b></span><span>Início <b id="previewStart">—</b></span></div><div class="why-box"><small>POR QUE ESTE TRECHO?</small><p id="previewReason">—</p></div><label>Título sugerido<input id="editTitle" type="text"></label><div class="preview-actions"><button id="discardPreview" class="ghost">Descartar</button><button id="approvePreview" class="primary">✓ Aprovar corte</button></div></div></div></div></div>
+<section id="schedule" class="view"><div class="section-title"><div><p class="eyebrow">PUBLICAÇÃO</p><h2>Calendário</h2></div></div><div class="panel empty-state"><div>◷</div><h3>Agendamento entra na próxima etapa</h3><p>A estrutura já está preparada para receber dia, hora, título, descrição, thumbnail e publicação pelo YouTube.</p></div></section>
+<section id="settings" class="view"><div class="section-title"><div><p class="eyebrow">PREFERÊNCIAS</p><h2>Ensine seu estilo à IA</h2></div></div><div class="settings-grid"><div class="panel form-card"><label>Tom do canal<select id="tone"><option>Natural e divertido</option><option>Profissional</option><option>Energético</option><option>Educativo</option><option>Irônico</option></select></label><label>Estilo das legendas<select><option>Dinâmicas, palavra por palavra</option><option>Clean, duas linhas</option><option>Minimalistas</option></select></label><label>Cor de destaque<input type="text" value="Verde militar"></label><div class="toggle-row"><div><b>Aprender com minhas aprovações</b><span>Usar o que você aprova/descarta para melhorar os próximos cortes</span></div><input type="checkbox" checked></div><button class="primary" id="saveSettings">Salvar preferências</button></div><div class="panel"><small>COMO VAI FUNCIONAR</small><h3>A IA aprende seu canal</h3><p class="muted">No futuro, cada aprovação alimentará o perfil editorial do canal: tipo de gancho, duração, assuntos, palavras que você evita e estilo das capas.</p><div class="learning"><span>Humor</span><span>Dicas práticas</span><span>35–55s</span><span>Legenda dinâmica</span><span>Gancho rápido</span></div></div></div></section>
+</main>
+<div id="toast" class="toast"></div>
+<script src="app.js"></script>
+</body></html>

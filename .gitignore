@@ -1,0 +1,21 @@
+# Credenciais e segredos
+.env
+*.env
+backend/.env
+client_secret*.json
+credentials*.json
+
+# Ambiente Python
+.venv/
+backend/.venv/
+__pycache__/
+*.pyc
+
+# Arquivos gerados
+backend/media/
+backend/data/
+*.mp4
+
+# Sistema/IDE
+.DS_Store
+Thumbs.db
