@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+*.env
+backend/.env
+backend/.venv
+.venv
+**/__pycache__
+**/*.pyc
+backend/media
+backend/data
+*.mp4
+*.zip
+Thumbs.db
+.DS_Store

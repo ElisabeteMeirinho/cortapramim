@@ -1,38 +1,40 @@
-# Corta Pra Mim — v3 (prévia real)
+# Corta Pra Mim v9 — Beta Online
 
-Nesta versão, a conexão com YouTube traz a biblioteca do canal e o motor local gera arquivos MP4 verticais reais para aprovação.
+Versão preparada para testes externos por link HTTPS no Render.
 
 ## O que mudou
-- Upload do arquivo original correspondente ao vídeo selecionado.
-- Análise local v1 por atividade de áudio para localizar candidatos.
-- Renderização real 9:16 com FFmpeg.
-- Fila com status Analisando / Renderizando / Aguardando aprovação.
-- Botão **Assistir** abre a prévia vertical antes de aprovar.
-- Aprovar e descartar só depois da prévia.
+- frontend e FastAPI podem rodar no mesmo domínio;
+- URLs da API deixam de ficar presas ao localhost quando publicado;
+- Docker inclui Python, FFmpeg e Node 22;
+- `render.yaml` pronto para criar um Web Service;
+- OAuth usa automaticamente a URL pública do Render quando `GOOGLE_REDIRECT_URI` não é definida;
+- cookies de sessão são HTTPS em produção;
+- `BETA_ALLOWED_EMAILS` permite limitar o beta a contas Google específicas;
+- segredos, vídeos, `.env` e `.venv` continuam fora do repositório/ZIP.
 
-## Dependências
-- Python 3.13+
-- FFmpeg + ffprobe disponíveis no PATH
-- Credenciais Google OAuth no `backend/.env`
-
-## Backend
+## Teste local
+Backend:
 ```powershell
 cd backend
-py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-py -m pip install -r requirements.txt
 py -m uvicorn app.main:app --port 8000
 ```
 
-## Frontend
-Em outro terminal:
+Frontend (outro terminal, raiz do projeto):
 ```powershell
-cd frontend
-py -m http.server 5500
+py -m http.server 5500 --directory frontend
 ```
-Abra `http://127.0.0.1:5500`.
 
-## Importante
-A YouTube Data API é usada para autenticação e biblioteca. O arquivo audiovisual não é baixado automaticamente do YouTube nesta versão; o criador envia o arquivo original para o motor de corte. Isso também evita depender de métodos não oficiais de download.
+Abra `http://127.0.0.1:5500/index.html`.
 
-A seleção atual é uma análise local v1 baseada em atividade de áudio. Transcrição, palavras-chave semânticas, análise visual, legendas e thumbnail por IA são as próximas camadas do motor.
+## Publicar o beta no Render
+1. Envie este projeto para um repositório privado no GitHub.
+2. No Render, crie um Web Service a partir do repositório ou use o `render.yaml`.
+3. Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` e, opcionalmente, `BETA_ALLOWED_EMAILS`.
+4. Depois do primeiro deploy, copie a URL `https://...onrender.com`.
+5. No Google Cloud Console, adicione como URI de redirecionamento autorizada:
+   `https://SEU-SERVICO.onrender.com/auth/youtube/callback`
+6. Enquanto o OAuth estiver em modo de teste, adicione também as contas dos testadores no Google Cloud.
+
+## Limitação importante do plano gratuito
+O filesystem do Render Free é temporário. Vídeos baixados, cortes e o histórico em memória podem desaparecer quando o serviço reiniciar ou dormir. Esta versão é adequada para beta funcional, não para produção definitiva. O próximo passo de infraestrutura é banco + armazenamento de objetos.

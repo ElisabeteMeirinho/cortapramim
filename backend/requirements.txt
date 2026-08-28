@@ -4,3 +4,5 @@ python-dotenv==1.1.1
 requests==2.32.4
 itsdangerous==2.2.0
 python-multipart==0.0.20
+
+yt-dlp>=2025.8.0

@@ -19,3 +19,15 @@ backend/data/
 # Sistema/IDE
 .DS_Store
 Thumbs.db
+
+# Segurança / arquivos locais
+.env
+*.env
+backend/.env
+client_secret*.json
+credentials*.json
+.venv/
+backend/.venv/
+backend/media/
+backend/data/
+*.mp4
