@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -58,6 +58,10 @@ CLIP_DIR = MEDIA_DIR / "clips"
 SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 CLIP_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
+
+# Fallback do beta online para vídeos que o YouTube bloqueia no servidor.
+ALLOWED_SOURCE_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+MAX_SOURCE_UPLOAD_BYTES = int(os.getenv("MAX_SOURCE_UPLOAD_MB", "700")) * 1024 * 1024
 
 JOBS = []
 
@@ -393,10 +397,25 @@ def lives(request: Request):
     ]
 
 
+def _existing_source(video_id: str) -> Path | None:
+    existing = [
+        p for p in SOURCE_DIR.glob(f"{video_id}.*")
+        if p.is_file() and p.suffix.lower() in ALLOWED_SOURCE_EXTENSIONS and p.stat().st_size > 10_000
+    ]
+    return max(existing, key=lambda p: p.stat().st_mtime) if existing else None
+
+
+def _safe_source_extension(filename: str | None) -> str:
+    ext = Path(filename or "").suffix.lower()
+    if ext not in ALLOWED_SOURCE_EXTENSIONS:
+        raise HTTPException(422, "Formato não suportado. Envie MP4, MOV, M4V, WEBM ou MKV.")
+    return ext
+
+
 def _download_youtube_video(video_id: str) -> Path:
-    existing = list(SOURCE_DIR.glob(f"{video_id}.*"))
+    existing = _existing_source(video_id)
     if existing:
-        return existing[0]
+        return existing
     url = f"https://www.youtube.com/watch?v={video_id}"
     template = str(SOURCE_DIR / f"{video_id}.%(ext)s")
     opts = {
@@ -421,6 +440,17 @@ def _download_youtube_video(video_id: str) -> Path:
             if path.exists():
                 return path
     except Exception as exc:
+        msg = str(exc)
+        anti_bot = "Sign in to confirm" in msg or "not a bot" in msg.lower() or "cookies" in msg.lower()
+        if PRODUCTION and anti_bot:
+            raise HTTPException(
+                409,
+                {
+                    "code": "SOURCE_UPLOAD_REQUIRED",
+                    "message": "O YouTube bloqueou a captura automática deste vídeo no servidor. Para este beta, envie o arquivo original do vídeo para continuar.",
+                    "video_id": video_id,
+                },
+            )
         raise HTTPException(502, f"Não foi possível obter o vídeo do YouTube: {exc}")
     raise HTTPException(502, "O YouTube não disponibilizou um arquivo de vídeo para processamento.")
 
@@ -459,6 +489,58 @@ def _make_clip(source: Path, job_id: int, start: float, seconds: float, crop_x: 
     if not output.exists() or output.stat().st_size < 10_000:
         raise HTTPException(500, "O arquivo do corte não foi gerado corretamente.")
     return output
+
+
+@app.post("/api/editor/source/{video_id}/upload")
+async def upload_editor_source(video_id: str, request: Request, file: UploadFile = File(...)):
+    if not request.session.get("user"):
+        raise HTTPException(401, "Faça login.")
+    if not request.session.get("youtube_access_token"):
+        raise HTTPException(401, "Conecte o YouTube.")
+
+    ext = _safe_source_extension(file.filename)
+    for old_file in SOURCE_DIR.glob(f"{video_id}.*"):
+        if old_file.is_file() and old_file.suffix.lower() in ALLOWED_SOURCE_EXTENSIONS:
+            try:
+                old_file.unlink()
+            except OSError:
+                pass
+
+    target = SOURCE_DIR / f"{video_id}{ext}"
+    size = 0
+    try:
+        with target.open("wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_SOURCE_UPLOAD_BYTES:
+                    raise HTTPException(413, f"Arquivo grande demais para este beta. Limite: {MAX_SOURCE_UPLOAD_BYTES // (1024 * 1024)} MB.")
+                out.write(chunk)
+    except HTTPException:
+        target.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        raise HTTPException(500, f"Não foi possível salvar o vídeo: {exc}")
+    finally:
+        await file.close()
+
+    if size < 10_000:
+        target.unlink(missing_ok=True)
+        raise HTTPException(422, "O arquivo enviado está vazio ou inválido.")
+
+    duration = _duration_seconds(target)
+    return {
+        "ok": True,
+        "video_id": video_id,
+        "filename": file.filename,
+        "size_bytes": size,
+        "duration_seconds": round(duration, 2),
+        "source_url": f"/media/sources/{target.name}",
+        "temporary": bool(RENDER_URL),
+    }
 
 
 @app.get("/api/editor/source/{video_id}")
