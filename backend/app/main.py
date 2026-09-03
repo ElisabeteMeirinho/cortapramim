@@ -59,7 +59,6 @@ SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 CLIP_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
 
-# Fallback do beta online para vídeos que o YouTube bloqueia no servidor.
 ALLOWED_SOURCE_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 MAX_SOURCE_UPLOAD_BYTES = int(os.getenv("MAX_SOURCE_UPLOAD_MB", "700")) * 1024 * 1024
 
@@ -83,6 +82,10 @@ class JobCreate(BaseModel):
     approval_mode: str = "manual"
     create_thumbnail: bool = True
     source_mode: str = "youtube_auto"
+
+
+class SourceSelection(BaseModel):
+    source_mode: str = "youtube"
 
 
 class PublicationCreate(BaseModel):
@@ -397,9 +400,9 @@ def lives(request: Request):
     ]
 
 
-def _existing_source(video_id: str) -> Path | None:
+def _uploaded_source(video_id: str) -> Path | None:
     existing = [
-        p for p in SOURCE_DIR.glob(f"{video_id}.*")
+        p for p in SOURCE_DIR.glob(f"{video_id}.upload.*")
         if p.is_file() and p.suffix.lower() in ALLOWED_SOURCE_EXTENSIONS and p.stat().st_size > 10_000
     ]
     return max(existing, key=lambda p: p.stat().st_mtime) if existing else None
@@ -413,11 +416,20 @@ def _safe_source_extension(filename: str | None) -> str:
 
 
 def _download_youtube_video(video_id: str) -> Path:
-    existing = _existing_source(video_id)
+    # Só reutiliza arquivos cuja origem é comprovadamente o YouTube.
+    # Arquivos antigos sem marcador (ex.: video_id.mp4) são ignorados porque
+    # podem ter sido uploads manuais de versões anteriores.
+    existing = [
+        p for p in SOURCE_DIR.glob(f"{video_id}.youtube.*")
+        if p.is_file()
+        and p.suffix.lower() in ALLOWED_SOURCE_EXTENSIONS
+        and p.stat().st_size > 10_000
+    ]
     if existing:
-        return existing
+        return max(existing, key=lambda p: p.stat().st_mtime)
+
     url = f"https://www.youtube.com/watch?v={video_id}"
-    template = str(SOURCE_DIR / f"{video_id}.%(ext)s")
+    template = str(SOURCE_DIR / f"{video_id}.youtube.%(ext)s")
     opts = {
         "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
         "outtmpl": template,
@@ -434,7 +446,7 @@ def _download_youtube_video(video_id: str) -> Path:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             path = Path(ydl.prepare_filename(info))
-            mp4 = SOURCE_DIR / f"{video_id}.mp4"
+            mp4 = SOURCE_DIR / f"{video_id}.youtube.mp4"
             if mp4.exists():
                 return mp4
             if path.exists():
@@ -447,7 +459,7 @@ def _download_youtube_video(video_id: str) -> Path:
                 409,
                 {
                     "code": "SOURCE_UPLOAD_REQUIRED",
-                    "message": "O YouTube bloqueou a captura automática deste vídeo no servidor. Para este beta, envie o arquivo original do vídeo para continuar.",
+                    "message": "O YouTube bloqueou a captura automática deste vídeo no servidor. Envie o arquivo original somente se quiser usar o fallback.",
                     "video_id": video_id,
                 },
             )
@@ -491,56 +503,34 @@ def _make_clip(source: Path, job_id: int, start: float, seconds: float, crop_x: 
     return output
 
 
+@app.post("/api/editor/source/{video_id}/use-youtube")
+def use_youtube_source(video_id: str, request: Request):
+    if not request.session.get("user"):
+        raise HTTPException(401, "Faça login.")
+    request.session.pop(f"source_mode:{video_id}", None)
+    return {"ok": True, "video_id": video_id, "source_mode": "youtube"}
+
+
 @app.post("/api/editor/source/{video_id}/upload")
 async def upload_editor_source(video_id: str, request: Request, file: UploadFile = File(...)):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
     if not request.session.get("youtube_access_token"):
         raise HTTPException(401, "Conecte o YouTube.")
-
     ext = _safe_source_extension(file.filename)
-    for old_file in SOURCE_DIR.glob(f"{video_id}.*"):
-        if old_file.is_file() and old_file.suffix.lower() in ALLOWED_SOURCE_EXTENSIONS:
-            try:
-                old_file.unlink()
-            except OSError:
-                pass
-
-    target = SOURCE_DIR / f"{video_id}{ext}"
+    target = SOURCE_DIR / f"{video_id}.upload{ext}"
     size = 0
-    try:
-        with target.open("wb") as out:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > MAX_SOURCE_UPLOAD_BYTES:
-                    raise HTTPException(413, f"Arquivo grande demais para este beta. Limite: {MAX_SOURCE_UPLOAD_BYTES // (1024 * 1024)} MB.")
-                out.write(chunk)
-    except HTTPException:
-        target.unlink(missing_ok=True)
-        raise
-    except Exception as exc:
-        target.unlink(missing_ok=True)
-        raise HTTPException(500, f"Não foi possível salvar o vídeo: {exc}")
-    finally:
-        await file.close()
-
-    if size < 10_000:
-        target.unlink(missing_ok=True)
-        raise HTTPException(422, "O arquivo enviado está vazio ou inválido.")
-
+    with target.open("wb") as out:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            out.write(chunk)
+    await file.close()
     duration = _duration_seconds(target)
-    return {
-        "ok": True,
-        "video_id": video_id,
-        "filename": file.filename,
-        "size_bytes": size,
-        "duration_seconds": round(duration, 2),
-        "source_url": f"/media/sources/{target.name}",
-        "temporary": bool(RENDER_URL),
-    }
+    request.session[f"source_mode:{video_id}"] = "upload"
+    return {"ok": True, "video_id": video_id, "duration_seconds": round(duration, 2), "source_url": f"/media/sources/{target.name}", "source_mode": "upload"}
 
 
 @app.get("/api/editor/source/{video_id}")
@@ -549,13 +539,25 @@ def prepare_editor_source(video_id: str, request: Request):
         raise HTTPException(401, "Faça login.")
     if not request.session.get("youtube_access_token"):
         raise HTTPException(401, "Conecte o YouTube.")
-    source = _download_youtube_video(video_id)
+
+    source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
+    if source_mode == "upload":
+        source = _uploaded_source(video_id)
+        if not source:
+            request.session.pop(f"source_mode:{video_id}", None)
+            source_mode = "youtube"
+            source = _download_youtube_video(video_id)
+    else:
+        source = _download_youtube_video(video_id)
+
     total = _duration_seconds(source)
-    try:
-        rel = source.relative_to(MEDIA_DIR).as_posix()
-    except ValueError:
-        raise HTTPException(500, "Fonte fora da pasta de mídia.")
-    return {"video_id": video_id, "duration_seconds": round(total, 2), "source_url": f"/media/{rel}"}
+    rel = source.relative_to(MEDIA_DIR).as_posix()
+    return {
+        "video_id": video_id,
+        "duration_seconds": round(total, 2),
+        "source_url": f"/media/{rel}",
+        "source_mode": source_mode,
+    }
 
 @app.post("/api/jobs/guided")
 def create_guided_job(body: GuidedJobCreate, request: Request):
@@ -563,7 +565,13 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         raise HTTPException(401, "Faça login.")
     if not request.session.get("youtube_access_token"):
         raise HTTPException(401, "Conecte o YouTube.")
-    source = _download_youtube_video(body.video_id)
+    source_mode = request.session.get(f"source_mode:{body.video_id}", "youtube")
+    if source_mode == "upload":
+        source = _uploaded_source(body.video_id)
+        if not source:
+            raise HTTPException(409, "O arquivo enviado não está mais disponível. Envie novamente ou tente a captura pelo YouTube.")
+    else:
+        source = _download_youtube_video(body.video_id)
     total = _duration_seconds(source)
     start = min(float(body.start_seconds), max(0.0, total - 1))
     end = min(float(body.end_seconds), total)
@@ -605,7 +613,13 @@ def create_job(body: JobCreate, request: Request):
     if body.min_seconds > body.max_seconds:
         raise HTTPException(422, "Duração mínima não pode ser maior que a máxima.")
 
-    source = _download_youtube_video(body.video_id)
+    source_mode = request.session.get(f"source_mode:{body.video_id}", "youtube")
+    if source_mode == "upload":
+        source = _uploaded_source(body.video_id)
+        if not source:
+            raise HTTPException(409, "O arquivo enviado não está mais disponível. Envie novamente ou tente a captura pelo YouTube.")
+    else:
+        source = _download_youtube_video(body.video_id)
     total = _duration_seconds(source)
     clip_len = min(body.max_seconds, max(body.min_seconds, int(total / max(body.quantity + 1, 2))))
     clip_len = max(1, min(clip_len, int(total)))
