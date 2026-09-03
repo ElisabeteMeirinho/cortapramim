@@ -61,7 +61,7 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">ESTÚDIO IA <span class="version-chip">v9 · BETA ONLINE</span></p><h2>O que a IA deve fazer?</h2></div></div>
+  <div class="section-title"><div><p class="eyebrow">ESTÚDIO IA <span class="version-chip">v9.2 · BETA ONLINE</span></p><h2>O que a IA deve fazer?</h2></div></div>
   <div class="studio-grid">
     <form id="jobForm" class="panel form-card">
       <label>Vídeo de origem<select id="sourceVideo" required><option value="">Selecione um vídeo sincronizado</option></select></label>
@@ -78,7 +78,7 @@
       <label>O que priorizar?<select id="focus"><option>Melhores momentos</option><option>Momentos engraçados</option><option>Dicas e ensinamentos</option><option>Frases polêmicas</option><option>Momentos emocionais</option><option>Trechos com potencial viral</option><option value="keywords">Palavras-chave</option></select></label><label id="keywordField">Palavras-chave para procurar<input id="keywords" type="text" placeholder="Ex.: gato, Suspiro, Fúria, miado"><span>Separe por vírgulas. A análise poderá considerar fala, imagem e contexto.</span></label>
       <div class="toggle-row"><div><b>Criar capa com IA</b><span>Thumbnail baseada no conteúdo</span></div><input id="thumbnail" type="checkbox" checked></div>
       <div class="toggle-row"><div><b>Modo de aprovação</b><span>Você decide antes de publicar</span></div><select id="approval"><option value="manual">Manual</option><option value="automatic">Automático</option></select></div>
-      <div id="createStatus" class="create-status" hidden></div><button id="createCutsBtn" class="primary big" type="submit">✦ Analisar e criar cortes</button>
+      <div class="auto-source" style="margin-top:16px"><span>↑</span><div style="flex:1"><b>Ou envie o arquivo original</b><small>Opcional. Use quando a captura direta do YouTube não funcionar. Depois clique em “Analisar e criar cortes”.</small></div><input id="autoUploadFile" type="file" accept="video/mp4,video/quicktime,video/webm,.m4v,.mkv" hidden><button id="autoUploadBtn" class="ghost" type="button">↑ Enviar arquivo para a IA</button></div><div id="autoUploadStatus" class="create-status" hidden></div><div id="createStatus" class="create-status" hidden></div><button id="createCutsBtn" class="primary big" type="submit">✦ Analisar e criar cortes</button>
       </div>
     </form>
     <aside id="studioPreview" class="panel preview-card">
@@ -116,7 +116,7 @@
 
 <section id="approvals" class="view"><div class="section-title"><div><p class="eyebrow">FILA DE CONTEÚDO</p><h2>Aprovações</h2></div></div><div id="jobList" class="job-list"></div></section>
 <section id="schedule" class="view">
-  <div class="section-title"><div><p class="eyebrow">PUBLICAÇÕES <span class="version-chip">v9 · BETA ONLINE</span></p><h2>Histórico de publicações</h2></div><button id="refreshPublications" class="ghost">↻ Atualizar</button></div>
+  <div class="section-title"><div><p class="eyebrow">PUBLICAÇÕES <span class="version-chip">v9.2 · BETA ONLINE</span></p><h2>Histórico de publicações</h2></div><button id="refreshPublications" class="ghost">↻ Atualizar</button></div>
   <div class="publish-summary history-summary">
     <article class="panel"><small>PUBLICADOS / AGENDADOS</small><strong id="publishedCount">0</strong><span>no YouTube</span></article>
   </div>
@@ -126,5 +126,5 @@
 <section id="settings" class="view"><div class="section-title"><div><p class="eyebrow">PREFERÊNCIAS</p><h2>Ensine seu estilo à IA</h2></div></div><div class="settings-grid"><div class="panel form-card"><label>Tom do canal<select id="tone"><option>Natural e divertido</option><option>Profissional</option><option>Energético</option><option>Educativo</option><option>Irônico</option></select></label><label>Estilo das legendas<select><option>Dinâmicas, palavra por palavra</option><option>Clean, duas linhas</option><option>Minimalistas</option></select></label><label>Cor de destaque<input type="text" value="Verde militar"></label><div class="toggle-row"><div><b>Monitorar novos vídeos e lives</b><span>Detectar automaticamente novos conteúdos do canal conectado.</span></div><input id="autoMonitor" type="checkbox" checked></div><div class="toggle-row"><div><b>Aprender com minhas aprovações</b><span>Usar o que você aprova/descarta para melhorar os próximos cortes</span></div><input type="checkbox" checked></div><button class="primary" id="saveSettings">Salvar preferências</button></div><div class="panel"><small>COMO VAI FUNCIONAR</small><h3>A IA aprende seu canal</h3><p class="muted">No futuro, cada aprovação alimentará o perfil editorial do canal: tipo de gancho, duração, assuntos, palavras que você evita e estilo das capas.</p><div class="learning"><span>Humor</span><span>Dicas práticas</span><span>35–55s</span><span>Legenda dinâmica</span><span>Gancho rápido</span></div></div></div></section>
 </main>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=90"></script>
+<script src="app.js?v=92"></script>
 </body></html>
