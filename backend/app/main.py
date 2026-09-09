@@ -1,7 +1,13 @@
 import os
+import time
 import secrets
 import subprocess
+import sys
 import json
+import re
+import html
+import base64
+import math
 from pathlib import Path
 
 import yt_dlp
@@ -11,14 +17,14 @@ import requests
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-app = FastAPI(title="Corta Pra Mim API", version="0.9.0-beta")
+app = FastAPI(title="Corta Pra Mim API", version="0.17.0-beta")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
 PRODUCTION = os.getenv("RENDER", "false").lower() == "true" or os.getenv("APP_ENV", "").lower() == "production"
@@ -71,14 +77,35 @@ class GuidedJobCreate(BaseModel):
     crop_x: float = Field(ge=0, le=1, default=0.5)
     approval_mode: str = "manual"
     format: str = "short"
+    creator_box: dict | None = None
+    focus_sequence: list[dict] = Field(default_factory=list)
+    layout_mode: str = "auto"
+
+class GuidedPreviewCreate(BaseModel):
+    video_id: str
+    center_seconds: float = Field(ge=0)
+    window_seconds: int = Field(ge=10, le=60, default=30)
+
+class GuidedSuggestionCreate(BaseModel):
+    video_id: str
+    start_seconds: float = Field(ge=0)
+    end_seconds: float = Field(gt=0)
+    quantity: int = Field(ge=1, le=5, default=3)
+
+class JobEditCreate(BaseModel):
+    subtitle_lines: list[str] = Field(default_factory=list)
+    layout_mode: str = "auto"
+    crop_x: float | None = Field(default=None, ge=0, le=1)
 
 class JobCreate(BaseModel):
-    video_id: str
-    min_seconds: int = Field(ge=10, le=180, default=25)
-    max_seconds: int = Field(ge=10, le=180, default=55)
+    video_id: str = ""
+    video_url: str | None = None
+    format: str = "short"
+    min_seconds: int = Field(ge=10, le=1200, default=25)
+    max_seconds: int = Field(ge=10, le=1200, default=55)
     quantity: int = Field(ge=1, le=20, default=5)
     focus: str = "melhores momentos"
-    keywords: list[str] = []
+    keywords: list[str] = Field(default_factory=list)
     approval_mode: str = "manual"
     create_thumbnail: bool = True
     source_mode: str = "youtube_auto"
@@ -95,6 +122,16 @@ class PublicationCreate(BaseModel):
     publish_at: str | None = None
     made_for_kids: bool = False
 
+
+def _owner_id(request: Request) -> str:
+    user = request.session.get("user") or {}
+    if isinstance(user, dict):
+        return str(user.get("email") or user.get("sub") or user.get("name") or "").strip().lower()
+    return str(user).strip().lower()
+
+def _owned_job(request: Request, job_id: int) -> dict | None:
+    owner = _owner_id(request)
+    return next((j for j in JOBS if j.get("id") == job_id and j.get("owner_id") == owner), None)
 
 def _client_config():
     client_id = os.getenv("GOOGLE_CLIENT_ID")
@@ -467,6 +504,38 @@ def _download_youtube_video(video_id: str) -> Path:
     raise HTTPException(502, "O YouTube não disponibilizou um arquivo de vídeo para processamento.")
 
 
+
+def _youtube_metadata(video_id: str) -> dict:
+    """Lê metadados sem baixar o arquivo de mídia.
+
+    Usado pelo editor guiado para permitir escolher timestamps em vídeos/lives
+    longos sem iniciar downloads de dezenas de GB.
+    """
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+        "js_runtimes": {"node": {}},
+        "remote_components": {"ejs:github"},
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        raise HTTPException(502, f"Não consegui ler os metadados do vídeo sem baixar o arquivo: {exc}")
+
+    duration = float(info.get("duration") or 0)
+    if duration <= 0:
+        raise HTTPException(502, "O YouTube não informou a duração deste vídeo.")
+    return {
+        "duration_seconds": duration,
+        "title": str(info.get("title") or "Vídeo do YouTube"),
+        "thumbnail": info.get("thumbnail"),
+        "embed_url": f"https://www.youtube.com/embed/{video_id}",
+    }
+
 def _duration_seconds(path: Path) -> float:
     try:
         result = subprocess.run([
@@ -478,26 +547,1258 @@ def _duration_seconds(path: Path) -> float:
         raise HTTPException(500, f"FFmpeg/ffprobe não conseguiu ler o vídeo: {exc}")
 
 
-def _make_clip(source: Path, job_id: int, start: float, seconds: float, crop_x: float | None = None, output_format: str = "short") -> Path:
-    output = CLIP_DIR / f"clip-{job_id}.mp4"
-    if output_format == "horizontal":
-        vf = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
-    elif crop_x is None:
-        vf = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2"
-    else:
-        # Preenche 9:16 e permite ao usuário escolher horizontalmente a região do vídeo.
-        x = max(0.0, min(1.0, float(crop_x)))
-        vf = f"scale=-2:1920,crop=1080:1920:(iw-1080)*{x}:0"
+
+def _clock(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = seconds % 60
+    return f"{hours:02d}:{minutes:02d}:{secs:06.3f}"
+
+
+def _pot_provider_url() -> str:
+    return (os.getenv("POT_PROVIDER_URL") or "http://127.0.0.1:4416").rstrip("/")
+
+
+def _pot_yt_args(client: str = "mweb") -> list[str]:
+    """Argumentos yt-dlp para PO Token Provider (bgutil HTTP).
+
+    O plugin Python precisa estar instalado e o servidor bgutil precisa estar
+    rodando (por padrão em http://127.0.0.1:4416).
+    """
+    return [
+        "--extractor-args", f"youtube:player_client={client}",
+        "--extractor-args", f"youtubepot-bgutilhttp:base_url={_pot_provider_url()}",
+    ]
+
+
+def _probe_youtube_client_formats(video_id: str, client: str = "mweb") -> tuple[list[str], str]:
+    """Consulta formatos usando o cliente recomendado com PO Token Provider."""
+    url = f"https://www.youtube.com/watch?v={video_id}"
     cmd = [
-        "ffmpeg", "-y", "-ss", str(round(start, 2)), "-i", str(source),
-        "-t", str(round(seconds, 2)), "-vf", vf,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-c:a", "aac", "-movflags", "+faststart", str(output)
+        sys.executable, "-m", "yt_dlp",
+        "--no-playlist",
+        "--force-ipv4",
+        "--js-runtimes", "node",
+        "--remote-components", "ejs:github",
+        "--skip-download",
+        "-J",
+    ] + _pot_yt_args(client) + [url]
+
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", check=False,
+            timeout=120,
+        )
+    except Exception as exc:
+        return [], str(exc)
+
+    diagnostic = (proc.stderr or "").strip()
+    if proc.returncode != 0:
+        return [], diagnostic or "Falha ao consultar formatos com PO Token Provider."
+
+    try:
+        info = json.loads(proc.stdout)
+    except Exception:
+        return [], diagnostic or "Resposta de formatos inválida."
+
+    formats = info.get("formats") or []
+
+    def is_video(f):
+        return bool(
+            f.get("format_id")
+            and f.get("vcodec") not in (None, "none")
+            and str(f.get("ext") or "").lower() not in {"mhtml", "jpg", "jpeg", "png", "webp"}
+        )
+
+    def height_of(f):
+        try:
+            return int(f.get("height") or 0)
+        except Exception:
+            return 0
+
+    def bitrate(f):
+        try:
+            return float(f.get("tbr") or 0)
+        except Exception:
+            return 0.0
+
+    video_formats = [f for f in formats if is_video(f)]
+    if not video_formats:
+        return [], diagnostic or "O YouTube não retornou streams de vídeo mesmo com PO Token."
+
+    candidates: list[str] = []
+
+    # Para vídeos/lives longos, HLS costuma ser mais adequado para baixar
+    # apenas uma janela de tempo. Depois tentamos progressivo e A/V separados.
+    hls = [
+        f for f in video_formats
+        if "m3u8" in str(f.get("protocol") or "").lower()
+        and (height_of(f) == 0 or height_of(f) <= 720)
+    ]
+    hls.sort(key=lambda f: (min(height_of(f), 720), bitrate(f)), reverse=True)
+    for f in hls[:5]:
+        candidates.append(str(f["format_id"]))
+
+    combined = [
+        f for f in video_formats
+        if f.get("acodec") not in (None, "none")
+        and (height_of(f) == 0 or height_of(f) <= 720)
+    ]
+    combined.sort(key=lambda f: (min(height_of(f), 720), bitrate(f)), reverse=True)
+    for f in combined[:5]:
+        candidates.append(str(f["format_id"]))
+
+    videos = [
+        f for f in video_formats
+        if f.get("acodec") in (None, "none")
+        and (height_of(f) == 0 or height_of(f) <= 720)
+        and "m3u8" not in str(f.get("protocol") or "").lower()
+    ]
+    audios = [
+        f for f in formats
+        if f.get("format_id")
+        and f.get("acodec") not in (None, "none")
+        and f.get("vcodec") in (None, "none")
+    ]
+    videos.sort(key=lambda f: (min(height_of(f), 720), bitrate(f)), reverse=True)
+    audios.sort(key=bitrate, reverse=True)
+    if videos and audios:
+        candidates.append(f"{videos[0]['format_id']}+{audios[0]['format_id']}")
+        if len(videos) > 1:
+            candidates.append(f"{videos[1]['format_id']}+{audios[0]['format_id']}")
+
+    return list(dict.fromkeys(candidates)), diagnostic
+
+
+def _probe_youtube_info_with_pot(video_id: str, client: str = "mweb", use_pot: bool = True, expanded_formats: bool = False) -> tuple[dict | None, str]:
+    """Obtém o JSON completo de formatos.
+
+    mweb usa o PO Token Provider. web_safari é usado como fallback de HLS porque
+    atualmente seus manifests HLS podem ser entregues sem PO Token GVS.
+    """
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    cmd = [
+        sys.executable, "-m", "yt_dlp",
+        "--no-playlist",
+        "--force-ipv4",
+        "--js-runtimes", "node",
+        "--remote-components", "ejs:github",
+        "--skip-download",
+        "-J",
+    ]
+    if use_pot:
+        cmd += _pot_yt_args(client)
+    else:
+        cmd += ["--extractor-args", f"youtube:player_client={client}"]
+    # Em vídeos longos/pós-live o YouTube pode devolver apenas URLs HTTPS planas.
+    # O modo dashy do próprio yt-dlp converte esses formatos em representações
+    # DASH fragmentadas; incomplete inclui formatos de live/pós-live que seriam
+    # omitidos na extração normal. Isso nos permite selecionar só a janela.
+    if expanded_formats:
+        cmd += ["--extractor-args", "youtube:formats=dashy,incomplete"]
+    cmd += [url]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", check=False,
+            timeout=120,
+        )
+    except Exception as exc:
+        return None, str(exc)
+    diagnostic = (proc.stderr or "").strip()
+    if proc.returncode != 0:
+        return None, diagnostic or "Falha ao consultar o YouTube com PO Token Provider."
+    try:
+        return json.loads(proc.stdout), diagnostic
+    except Exception:
+        return None, diagnostic or "O yt-dlp retornou um JSON de formatos inválido."
+
+
+def _hls_http_headers(fmt: dict, info: dict | None = None) -> dict[str, str]:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152 Safari/537.36",
+        "Accept": "*/*",
+        "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+        "Connection": "keep-alive",
+    }
+    for source in ((info or {}).get("http_headers") or {}, fmt.get("http_headers") or {}):
+        for k, v in source.items():
+            if v is not None:
+                headers[str(k)] = str(v)
+    return headers
+
+
+def _hls_attr(line: str, key: str) -> str | None:
+    m = re.search(rf'(?:^|,){re.escape(key)}=("[^"]*"|[^,]*)', line)
+    if not m:
+        return None
+    value = m.group(1).strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1]
+    return value
+
+
+def _http_get_retry(session: requests.Session, url: str, headers: dict[str, str], *, timeout: int = 30) -> requests.Response:
+    last = None
+    for attempt in range(3):
+        try:
+            r = session.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+            if r.ok:
+                return r
+            last = f"HTTP {r.status_code}"
+            if r.status_code not in (403, 408, 429, 500, 502, 503, 504):
+                break
+        except requests.RequestException as exc:
+            last = str(exc)
+        time.sleep(0.8 * (attempt + 1))
+    raise RuntimeError(f"Falha HTTP ao baixar segmento ({last or 'sem resposta'}).")
+
+
+def _resolve_hls_media_playlist(session: requests.Session, manifest_url: str, headers: dict[str, str]) -> tuple[str, str]:
+    """Retorna URL/texto de uma media playlist. Se receber master, segue a melhor variante."""
+    from urllib.parse import urljoin
+    current = manifest_url
+    for _ in range(3):
+        r = _http_get_retry(session, current, headers, timeout=35)
+        text = r.text
+        if "#EXTM3U" not in text:
+            raise RuntimeError("O endereço HLS não retornou uma playlist M3U8 válida.")
+        lines = [x.strip() for x in text.splitlines() if x.strip()]
+        variants = []
+        for i, line in enumerate(lines):
+            if line.startswith("#EXT-X-STREAM-INF") and i + 1 < len(lines):
+                uri = lines[i + 1]
+                if uri.startswith("#"):
+                    continue
+                bw = _hls_attr(line.split(":", 1)[-1], "BANDWIDTH")
+                res = _hls_attr(line.split(":", 1)[-1], "RESOLUTION") or ""
+                try:
+                    bandwidth = int(bw or 0)
+                except ValueError:
+                    bandwidth = 0
+                height = 0
+                if "x" in res:
+                    try: height = int(res.lower().split("x",1)[1])
+                    except ValueError: pass
+                variants.append((height <= 720 if height else True, min(height or 720,720), bandwidth, urljoin(current, uri)))
+        if not variants:
+            return current, text
+        preferred = [v for v in variants if v[0]] or variants
+        preferred.sort(key=lambda v:(v[1],v[2]), reverse=True)
+        current = preferred[0][3]
+    raise RuntimeError("A playlist HLS possui níveis demais e não chegou a uma media playlist.")
+
+
+def _parse_hls_segments(media_url: str, text: str) -> tuple[list[dict], dict | None]:
+    """Parse mínimo para playlists VOD/event. Retorna segmentos com início/duração e EXT-X-MAP."""
+    from urllib.parse import urljoin
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if any(x.startswith("#EXT-X-KEY") and "METHOD=NONE" not in x for x in lines):
+        raise RuntimeError("Esta playlist HLS usa criptografia de segmentos não suportada neste modo.")
+    init_map = None
+    segments = []
+    pending_duration = None
+    pending_range = None
+    clock = 0.0
+    last_range_end_by_uri: dict[str, int] = {}
+    for line in lines:
+        if line.startswith("#EXT-X-MAP:"):
+            attrs = line.split(":",1)[1]
+            uri = _hls_attr(attrs,"URI")
+            br = _hls_attr(attrs,"BYTERANGE")
+            init_map = {"url": urljoin(media_url, uri)} if uri else None
+            if init_map is not None and br:
+                init_map["byterange"] = br
+            continue
+        if line.startswith("#EXTINF:"):
+            raw = line.split(":",1)[1].split(",",1)[0]
+            try: pending_duration = float(raw)
+            except ValueError: pending_duration = 0.0
+            continue
+        if line.startswith("#EXT-X-BYTERANGE:"):
+            pending_range = line.split(":",1)[1].strip()
+            continue
+        if line.startswith("#"):
+            continue
+        if pending_duration is None:
+            continue
+        uri = urljoin(media_url, line)
+        entry = {"url": uri, "start": clock, "duration": pending_duration, "end": clock + pending_duration}
+        if pending_range:
+            # n[@o]; quando @o não vem, inicia imediatamente após o range anterior da mesma URI.
+            size_s, _, off_s = pending_range.partition("@")
+            try:
+                size = int(size_s)
+                offset = int(off_s) if off_s else last_range_end_by_uri.get(uri, 0)
+                entry["range"] = (offset, offset + size - 1)
+                last_range_end_by_uri[uri] = offset + size
+            except ValueError:
+                pass
+        segments.append(entry)
+        clock += pending_duration
+        pending_duration = None
+        pending_range = None
+    return segments, init_map
+
+
+def _download_hls_window(fmt: dict, info: dict, start: float, end: float, target: Path) -> tuple[Path, float]:
+    """Baixa via requests apenas os segmentos HLS que cobrem [start,end].
+
+    O FFmpeg nunca recebe a URL assinada do googlevideo: ele só verá o arquivo local.
+    """
+    manifest_url = str(fmt.get("url") or "")
+    if not manifest_url:
+        raise RuntimeError("Formato HLS sem URL de manifesto.")
+    headers = _hls_http_headers(fmt, info)
+    session = requests.Session()
+    media_url, text = _resolve_hls_media_playlist(session, manifest_url, headers)
+    segments, init_map = _parse_hls_segments(media_url, text)
+    if not segments:
+        raise RuntimeError("A playlist HLS não contém segmentos de mídia.")
+
+    # Seleciona somente a janela necessária. Um segmento anterior ajuda decodificadores
+    # quando o primeiro fragmento escolhido depende de um keyframe imediatamente anterior.
+    chosen_idx = [i for i,s in enumerate(segments) if s["end"] > start and s["start"] < end]
+    if not chosen_idx:
+        total = segments[-1]["end"]
+        raise RuntimeError(f"O intervalo {start:.1f}s–{end:.1f}s não existe nesta playlist (duração HLS {total:.1f}s).")
+    first = max(0, chosen_idx[0] - 1)
+    last = min(len(segments)-1, chosen_idx[-1] + 1)
+    selected = segments[first:last+1]
+    local_offset = max(0.0, start - selected[0]["start"])
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".part")
+    if tmp.exists():
+        tmp.unlink()
+    try:
+        with tmp.open("wb") as out:
+            if init_map:
+                h = dict(headers)
+                br = init_map.get("byterange")
+                if br:
+                    size_s, _, off_s = str(br).partition("@")
+                    try:
+                        size = int(size_s); off = int(off_s or 0)
+                        h["Range"] = f"bytes={off}-{off+size-1}"
+                    except ValueError:
+                        pass
+                r = _http_get_retry(session, init_map["url"], h)
+                out.write(r.content)
+            for seg in selected:
+                h = dict(headers)
+                if seg.get("range"):
+                    a,b = seg["range"]
+                    h["Range"] = f"bytes={a}-{b}"
+                r = _http_get_retry(session, seg["url"], h)
+                out.write(r.content)
+        tmp.replace(target)
+    except Exception:
+        try: tmp.unlink()
+        except OSError: pass
+        raise
+    if not target.exists() or target.stat().st_size < 10_000:
+        raise RuntimeError("Os segmentos HLS foram obtidos, mas o arquivo temporário ficou vazio/incompleto.")
+    return target, local_offset
+
+
+def _hls_format_candidates(info: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    formats = [f for f in (info.get("formats") or []) if f.get("format_id") and f.get("url") and "m3u8" in str(f.get("protocol") or "").lower()]
+    def h(f):
+        try: return int(f.get("height") or 0)
+        except Exception: return 0
+    def br(f):
+        try: return float(f.get("tbr") or f.get("abr") or 0)
+        except Exception: return 0.0
+    combined = [f for f in formats if f.get("vcodec") not in (None,"none") and f.get("acodec") not in (None,"none") and (h(f)==0 or h(f)<=720)]
+    video = [f for f in formats if f.get("vcodec") not in (None,"none") and f.get("acodec") in (None,"none") and (h(f)==0 or h(f)<=720)]
+    audio = [f for f in formats if f.get("vcodec") in (None,"none") and f.get("acodec") not in (None,"none")]
+    combined.sort(key=lambda f:(min(h(f) or 720,720),br(f)), reverse=True)
+    video.sort(key=lambda f:(min(h(f) or 720,720),br(f)), reverse=True)
+    audio.sort(key=br, reverse=True)
+    return combined, video, audio
+
+
+
+
+def _fragment_format_candidates(info: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """Retorna formatos fragmentados (DASH ou equivalentes) que o yt-dlp já expôs.
+
+    Diferente do HLS, esses formatos podem vir com ``fragments`` + ``fragment_base_url``.
+    Isso nos permite baixar só os fragmentos da janela sem entregar uma URL remota ao FFmpeg.
+    """
+    formats = []
+    for f in (info.get("formats") or []):
+        frags = f.get("fragments")
+        if not f.get("format_id") or not isinstance(frags, list) or not frags:
+            continue
+        formats.append(f)
+
+    def h(f):
+        try: return int(f.get("height") or 0)
+        except Exception: return 0
+    def br(f):
+        try: return float(f.get("tbr") or f.get("abr") or 0)
+        except Exception: return 0.0
+
+    combined = [f for f in formats if f.get("vcodec") not in (None,"none") and f.get("acodec") not in (None,"none") and (h(f)==0 or h(f)<=720)]
+    video = [f for f in formats if f.get("vcodec") not in (None,"none") and f.get("acodec") in (None,"none") and (h(f)==0 or h(f)<=720)]
+    audio = [f for f in formats if f.get("vcodec") in (None,"none") and f.get("acodec") not in (None,"none")]
+    combined.sort(key=lambda f:(min(h(f) or 720,720),br(f)), reverse=True)
+    video.sort(key=lambda f:(min(h(f) or 720,720),br(f)), reverse=True)
+    audio.sort(key=br, reverse=True)
+    return combined, video, audio
+
+
+def _fragment_url(fmt: dict, frag: dict) -> str:
+    from urllib.parse import urljoin
+    if frag.get("url"):
+        return str(frag["url"])
+    base = str(fmt.get("fragment_base_url") or fmt.get("url") or "")
+    path = str(frag.get("path") or "")
+    return urljoin(base, path) if base and path else ""
+
+
+def _download_fragment_window(fmt: dict, info: dict, start: float, end: float, target: Path) -> tuple[Path, float]:
+    """Baixa apenas os fragments DASH/dashy que cobrem a janela pedida.
+
+    Corrige o caso dos formatos ``dashy`` do YouTube em que os fragments existem,
+    mas vários não trazem ``duration``. Antes, cada fragmento sem duração era
+    tratado como init enquanto a timeline ainda estava vazia, fazendo a função
+    concluir incorretamente que não havia mídia utilizável.
+    """
+    fragments = fmt.get("fragments")
+    if not isinstance(fragments, list) or not fragments:
+        raise RuntimeError("Formato não possui lista concreta de fragmentos.")
+
+    resolved = []
+    for pos, frag in enumerate(fragments):
+        if not isinstance(frag, dict):
+            continue
+        url = _fragment_url(fmt, frag)
+        if not url:
+            continue
+        item = dict(frag)
+        item["resolved_url"] = url
+        item["_pos"] = pos
+        resolved.append(item)
+
+    if not resolved:
+        raise RuntimeError(
+            f"A lista possui {len(fragments)} fragments, mas nenhum trouxe URL/path resolvível "
+            f"(fragment_base_url={'sim' if fmt.get('fragment_base_url') else 'não'})."
+        )
+
+    known_durations = []
+    for frag in resolved:
+        try:
+            d = float(frag.get("duration") or 0)
+        except Exception:
+            d = 0.0
+        if d > 0:
+            known_durations.append(d)
+
+    default_duration = 0.0
+    if known_durations:
+        vals = sorted(known_durations)
+        default_duration = vals[len(vals)//2]
+    else:
+        # ``dashy`` pode expor todos os fragments sem duration. Nesse caso usamos
+        # a duração total conhecida para mapear a janela de forma conservadora.
+        total_duration = float(info.get("duration") or fmt.get("duration") or 0)
+        if total_duration > 0:
+            default_duration = total_duration / max(1, len(resolved))
+
+    if default_duration <= 0:
+        raise RuntimeError(
+            f"Há {len(resolved)} fragments resolvíveis, mas nenhum informa duration e o vídeo não trouxe duração total."
+        )
+
+    # Só tratamos um fragmento como init quando há um sinal forte disso: ele vem
+    # antes do primeiro fragmento com duração conhecida. Quando *todos* estão sem
+    # duration (caso comum do dashy), nenhum é descartado como init.
+    init_frags = []
+    media_frags = list(resolved)
+    if known_durations:
+        first_media = None
+        for i, frag in enumerate(resolved):
+            try:
+                if float(frag.get("duration") or 0) > 0:
+                    first_media = i
+                    break
+            except Exception:
+                pass
+        if first_media and first_media > 0:
+            init_frags = resolved[:first_media]
+            media_frags = resolved[first_media:]
+
+    timeline = []
+    clock = 0.0
+    for frag in media_frags:
+        try:
+            dur = float(frag.get("duration") or 0)
+        except Exception:
+            dur = 0.0
+        if dur <= 0:
+            dur = default_duration
+        if dur <= 0:
+            continue
+        timeline.append({**frag, "start": clock, "end": clock + dur, "duration": dur})
+        clock += dur
+
+    if not timeline:
+        raise RuntimeError(
+            f"Nenhum fragmento de mídia utilizável foi encontrado após resolver {len(resolved)} fragments."
+        )
+
+    idx = [i for i, x in enumerate(timeline) if x["end"] > start and x["start"] < end]
+    if not idx:
+        raise RuntimeError(
+            f"A janela {start:.1f}s–{end:.1f}s não foi localizada nos fragments "
+            f"(timeline estimada {timeline[-1]['end']:.1f}s, fragments={len(timeline)}, duração padrão={default_duration:.3f}s)."
+        )
+
+    first = max(0, idx[0] - 1)
+    last = min(len(timeline) - 1, idx[-1] + 1)
+    selected = timeline[first:last + 1]
+    offset = max(0.0, start - selected[0]["start"])
+
+    headers = _hls_http_headers(fmt, info)
+    session = requests.Session()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".part")
+    if tmp.exists():
+        tmp.unlink()
+
+    def apply_range(headers: dict[str, str], frag: dict) -> None:
+        br = frag.get("range") or frag.get("byterange")
+        if isinstance(br, (list, tuple)) and len(br) == 2:
+            headers["Range"] = f"bytes={int(br[0])}-{int(br[1])}"
+        elif isinstance(br, dict):
+            a = br.get("start")
+            b = br.get("end")
+            if a is not None and b is not None:
+                headers["Range"] = f"bytes={int(a)}-{int(b)}"
+        elif isinstance(br, str):
+            m = re.match(r"^(?:bytes=)?(\d+)-(\d+)$", br.strip())
+            if m:
+                headers["Range"] = f"bytes={m.group(1)}-{m.group(2)}"
+
+    try:
+        with tmp.open("wb") as out:
+            # Se houver init explícito, ele precisa vir antes da janela selecionada.
+            for frag in init_frags + selected:
+                h = dict(headers)
+                if frag.get("http_headers"):
+                    h.update({str(k): str(v) for k, v in frag["http_headers"].items() if v is not None})
+                apply_range(h, frag)
+                r = _http_get_retry(session, frag["resolved_url"], h, timeout=35)
+                out.write(r.content)
+        tmp.replace(target)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+    if not target.exists() or target.stat().st_size < 10_000:
+        raise RuntimeError("Os fragments foram baixados, mas o arquivo temporário ficou vazio/incompleto.")
+    return target, offset
+
+
+
+def _http_range_proxy_candidates(info: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """Escolhe URLs HTTPS normais para o fallback de proxy local por byte-range.
+
+    O formato ``dashy`` do yt-dlp fatia um arquivo HTTPS progressivo em blocos de
+    bytes de 10 MiB. Esses blocos NÃO correspondem a timestamps; concatenar apenas
+    os blocos do meio produz um MP4/WebM inválido. Para cortes temporais usamos a
+    URL HTTPS original por trás do dashy e deixamos o FFmpeg fazer seek contra um
+    proxy localhost. O proxy converte os Range requests do FFmpeg em pequenas
+    requisições ao GoogleVideo, evitando baixar o vídeo inteiro.
+    """
+    formats = []
+    for f in (info.get("formats") or []):
+        if not f.get("format_id") or not f.get("url"):
+            continue
+        proto = str(f.get("protocol") or "").lower()
+        if proto not in {"http", "https"}:
+            continue
+        ext = str(f.get("ext") or "").lower()
+        if ext in {"mhtml", "jpg", "jpeg", "png", "webp"}:
+            continue
+        formats.append(f)
+
+    def h(f):
+        try: return int(f.get("height") or 0)
+        except Exception: return 0
+    def br(f):
+        try: return float(f.get("tbr") or f.get("abr") or 0)
+        except Exception: return 0.0
+    def vcodec_rank(f):
+        c = str(f.get("vcodec") or "").lower()
+        # H.264 costuma ser mais leve/compatível para o FFmpeg local; depois VP9/AV1.
+        if c.startswith(("avc", "h264")): return 3
+        if c.startswith(("vp9", "vp0")): return 2
+        if c.startswith(("av01", "av1")): return 1
+        return 0
+    def a_rank(f):
+        c = str(f.get("acodec") or "").lower()
+        ext = str(f.get("ext") or "").lower()
+        return (2 if ext in {"m4a", "mp4"} else 1, 2 if c.startswith(("mp4a", "aac")) else 1)
+
+    combined = [f for f in formats if f.get("vcodec") not in (None,"none") and f.get("acodec") not in (None,"none") and (h(f)==0 or h(f)<=720)]
+    video = [f for f in formats if f.get("vcodec") not in (None,"none") and f.get("acodec") in (None,"none") and (h(f)==0 or h(f)<=720)]
+    audio = [f for f in formats if f.get("vcodec") in (None,"none") and f.get("acodec") not in (None,"none")]
+    combined.sort(key=lambda f:(vcodec_rank(f), min(h(f) or 720,720), br(f)), reverse=True)
+    video.sort(key=lambda f:(vcodec_rank(f), min(h(f) or 720,720), br(f)), reverse=True)
+    audio.sort(key=lambda f:(a_rank(f), br(f)), reverse=True)
+    return combined, video, audio
+
+
+def _render_section_via_range_proxy(video_fmt: dict, info: dict, output: Path, start: float, duration: float, audio_fmt: dict | None = None) -> Path:
+    """Faz seek remoto sem dar a URL GoogleVideo diretamente ao FFmpeg.
+
+    Um HTTP server temporário em 127.0.0.1 encaminha somente byte-ranges pedidos
+    pelo FFmpeg. Assim o FFmpeg consegue ler o cabeçalho/índice do MP4/WebM e buscar
+    os bytes do timestamp desejado, mas nunca recebe a URL assinada e nunca precisa
+    baixar as horas inteiras da live.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+
+    MAX_PROXY_CHUNK = 12 * 1024 * 1024
+
+    def entry(fmt: dict):
+        size = 0
+        try:
+            size = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+        except Exception:
+            size = 0
+        return {
+            "url": str(fmt.get("url") or ""),
+            "headers": _hls_http_headers(fmt, info),
+            "size": size,
+            "content_type": "audio/mp4" if fmt.get("vcodec") in (None,"none") else "video/mp4",
+        }
+
+    routes = {"/video": entry(video_fmt)}
+    if audio_fmt is not None:
+        routes["/audio"] = entry(audio_fmt)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *_args):
+            return
+
+        def do_HEAD(self):
+            item = routes.get(self.path.split("?",1)[0])
+            if not item:
+                self.send_error(404); return
+            self.send_response(200)
+            self.send_header("Accept-Ranges", "bytes")
+            if item["size"] > 0:
+                self.send_header("Content-Length", str(item["size"]))
+            self.send_header("Content-Type", item["content_type"])
+            self.end_headers()
+
+        def do_GET(self):
+            route = self.path.split("?",1)[0]
+            item = routes.get(route)
+            if not item:
+                self.send_error(404); return
+            raw_range = self.headers.get("Range") or ""
+            m = re.match(r"bytes=(\d+)-(\d*)", raw_range)
+            if m:
+                begin = int(m.group(1)); requested_end = int(m.group(2)) if m.group(2) else None
+            else:
+                begin = 0; requested_end = None
+            total = int(item["size"] or 0)
+            if total and begin >= total:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.end_headers(); return
+            end = requested_end if requested_end is not None else begin + MAX_PROXY_CHUNK - 1
+            end = min(end, begin + MAX_PROXY_CHUNK - 1)
+            if total:
+                end = min(end, total - 1)
+            if end < begin:
+                end = begin
+
+            parts = urlsplit(item["url"])
+            q = dict(parse_qsl(parts.query, keep_blank_values=True))
+            # GoogleVideo aceita byte range também no query param. Isso é mais
+            # consistente que depender de como cada CDN interpreta o header Range.
+            q["range"] = f"{begin}-{end}"
+            upstream = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
+            hdr = dict(item["headers"]); hdr.pop("Range", None)
+            resp = None
+            last_error = None
+            for attempt in range(3):
+                try:
+                    resp = requests.get(upstream, headers=hdr, timeout=35, allow_redirects=True, stream=True)
+                    if resp.status_code in (200, 206):
+                        break
+                    last_error = f"HTTP {resp.status_code}"
+                    resp.close(); resp = None
+                except requests.RequestException as exc:
+                    last_error = str(exc); resp = None
+                time.sleep(0.6 * (attempt + 1))
+            if resp is None:
+                self.send_error(502, f"Falha no upstream: {last_error or 'sem resposta'}"); return
+
+            expected = end - begin + 1
+            upstream_len = resp.headers.get("Content-Length")
+            try: content_len = int(upstream_len) if upstream_len else expected
+            except Exception: content_len = expected
+            # Nunca deixe uma resposta 200 sem range fazer o proxy despejar o arquivo todo.
+            content_len = min(content_len, expected)
+            self.send_response(206)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Type", resp.headers.get("Content-Type") or item["content_type"])
+            self.send_header("Content-Range", f"bytes {begin}-{begin + content_len - 1}/{total if total else '*'}")
+            self.send_header("Content-Length", str(content_len))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            remaining = content_len
+            try:
+                for chunk in resp.iter_content(chunk_size=256 * 1024):
+                    if not chunk or remaining <= 0:
+                        continue
+                    piece = chunk[:remaining]
+                    self.wfile.write(piece)
+                    remaining -= len(piece)
+                    if remaining <= 0:
+                        break
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                resp.close()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    video_url = f"http://127.0.0.1:{port}/video"
+    audio_url = f"http://127.0.0.1:{port}/audio" if audio_fmt is not None else None
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if audio_url:
+            cmd = [
+                "ffmpeg","-y","-rw_timeout","30000000","-ss",f"{max(0,start):.3f}","-i",video_url,
+                "-rw_timeout","30000000","-ss",f"{max(0,start):.3f}","-i",audio_url,
+                "-t",f"{duration:.3f}","-map","0:v:0","-map","1:a:0",
+                "-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-shortest","-movflags","+faststart",str(output)
+            ]
+        else:
+            cmd = [
+                "ffmpeg","-y","-rw_timeout","30000000","-ss",f"{max(0,start):.3f}","-i",video_url,
+                "-t",f"{duration:.3f}","-map","0:v:0","-map","0:a?",
+                "-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)
+            ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=max(180, int(duration * 8)))
+        if proc.returncode != 0 or not output.exists() or output.stat().st_size < 10_000:
+            detail = (proc.stderr or proc.stdout or "Erro desconhecido do FFmpeg")[-1800:]
+            raise RuntimeError(f"FFmpeg via proxy local não conseguiu montar o trecho: {detail}")
+        return output
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+def _probe_fallback_clients(video_id: str) -> list[tuple[str,dict]]:
+    """Consulta clientes adicionais que podem expor DASH/HLS mesmo quando mweb não expõe HLS.
+
+    Nenhum desses fallbacks baixa o arquivo completo; servem apenas para descobrir manifests/fragments.
+    """
+    found=[]
+    for client in ("web_safari", "tv", "android_vr", "web_embedded"):
+        info, _ = _probe_youtube_info_with_pot(video_id, client, False)
+        if info:
+            found.append((client,info))
+    return found
+
+def _render_local_section(input_video: Path, output: Path, offset: float, duration: float, input_audio: Path | None = None, audio_offset: float = 0.0) -> Path:
+    """Gera o pequeno MP4 local exato. Entradas são arquivos locais, nunca URLs remotas."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if input_audio is None:
+        cmd = [
+            "ffmpeg","-y","-ss",f"{max(0,offset):.3f}","-i",str(input_video),
+            "-t",f"{duration:.3f}","-map","0:v:0","-map","0:a?",
+            "-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)
+        ]
+    else:
+        cmd = [
+            "ffmpeg","-y","-ss",f"{max(0,offset):.3f}","-i",str(input_video),
+            "-ss",f"{max(0,audio_offset):.3f}","-i",str(input_audio),
+            "-t",f"{duration:.3f}","-map","0:v:0","-map","1:a:0",
+            "-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-shortest","-movflags","+faststart",str(output)
+        ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    if proc.returncode != 0 or not output.exists() or output.stat().st_size < 10_000:
+        detail=(proc.stderr or proc.stdout or "Erro desconhecido do FFmpeg")[-1400:]
+        raise RuntimeError(f"FFmpeg não conseguiu montar o trecho local: {detail}")
+    return output
+
+
+def _download_youtube_section(video_id: str, start: float, end: float, section_id: int) -> Path:
+    """v10.14.4 — seleção de trecho sem download completo.
+
+    Ordem: HLS por segmentos -> DASH/fragmentos nativos -> clientes alternativos.
+    Em nenhum caminho o FFmpeg recebe URL remota do GoogleVideo.
+    """
+    if end <= start:
+        raise HTTPException(422, "Intervalo de corte inválido.")
+    prefix=f"{video_id}.section.{section_id}"
+    for old in SOURCE_DIR.glob(f"{prefix}.*"):
+        try: old.unlink()
+        except OSError: pass
+
+    primary,diag=_probe_youtube_info_with_pot(video_id,"mweb",True)
+    if not primary:
+        detail=(diag or "Falha ao consultar formatos.")[-1400:]
+        if any(x in detail.lower() for x in ("connection refused","actively refused","failed to establish","bgutil","pot provider","4416")):
+            raise HTTPException(503,"O PO Token Provider não está disponível. Inicie o servidor bgutil na porta 4416 e tente novamente. Detalhe técnico: "+detail)
+        raise HTTPException(502,"Não consegui consultar os streams do YouTube com PO Token. Detalhe técnico: "+detail)
+
+    duration=max(1.0,float(end-start))
+    attempts=[]
+    sources=[("mweb+PO",primary)]
+    # Primeiro tenta os formatos normais. Em seguida pede ao extractor do yt-dlp
+    # representações "dashy"/"incomplete". Esse é o fallback importante para
+    # vídeos longos em que o JSON normal traz somente URLs HTTPS sem fragments.
+    sources.extend(_probe_fallback_clients(video_id))
+    expanded_clients = (("mweb+PO+dashy", "mweb", True), ("web+dashy", "web", False), ("tv+dashy", "tv", False))
+    for label, client, use_pot in expanded_clients:
+        info, extra_diag = _probe_youtube_info_with_pot(video_id, client, use_pot, expanded_formats=True)
+        if info:
+            sources.append((label, info))
+        elif extra_diag:
+            attempts_hint = extra_diag[-300:]
+
+    def try_hls(source_name,info):
+        combined,videos,audios=_hls_format_candidates(info)
+        for fmt in combined[:3]:
+            raw=SOURCE_DIR/f"{prefix}.hlsmux.{fmt.get('format_id')}.bin"; out=SOURCE_DIR/f"{prefix}.mp4"
+            try:
+                raw,off=_download_hls_window(fmt,info,start,end,raw)
+                return _render_local_section(raw,out,off,duration)
+            except Exception as exc:
+                attempts.append(f"[{source_name} HLS {fmt.get('format_id')}] {exc}")
+            finally:
+                try: raw.unlink()
+                except OSError: pass
+        for vf in videos[:3]:
+            for af in audios[:2]:
+                rv=SOURCE_DIR/f"{prefix}.hlsv.{vf.get('format_id')}.bin"; ra=SOURCE_DIR/f"{prefix}.hlsa.{af.get('format_id')}.bin"; out=SOURCE_DIR/f"{prefix}.mp4"
+                try:
+                    rv,vo=_download_hls_window(vf,info,start,end,rv)
+                    ra,ao=_download_hls_window(af,info,start,end,ra)
+                    return _render_local_section(rv,out,vo,duration,ra,ao)
+                except Exception as exc:
+                    attempts.append(f"[{source_name} HLS {vf.get('format_id')}+{af.get('format_id')}] {exc}")
+                finally:
+                    for x in (rv,ra):
+                        try: x.unlink()
+                        except OSError: pass
+        return None
+
+    def try_fragments(source_name,info):
+        combined,videos,audios=_fragment_format_candidates(info)
+
+        def is_dashy_byte_chunks(fmt):
+            frags = fmt.get("fragments") or []
+            if not frags:
+                return False
+            # O build_fragments do YouTube/yt-dlp para formats=dashy gera blocos
+            # de 10 MiB com ?range=... e sem duration. Eles são byte chunks do
+            # arquivo progressivo, não media segments por timestamp.
+            has_duration = any(isinstance(x,dict) and x.get("duration") not in (None,0) for x in frags)
+            sample_urls = [str((x or {}).get("url") or "") for x in frags[:3] if isinstance(x,dict)]
+            return (not has_duration) and any("range=" in u for u in sample_urls)
+
+        combined = [f for f in combined if not is_dashy_byte_chunks(f)]
+        videos = [f for f in videos if not is_dashy_byte_chunks(f)]
+        audios = [f for f in audios if not is_dashy_byte_chunks(f)]
+        for fmt in combined[:3]:
+            raw=SOURCE_DIR/f"{prefix}.fragmux.{fmt.get('format_id')}.bin"; out=SOURCE_DIR/f"{prefix}.mp4"
+            try:
+                raw,off=_download_fragment_window(fmt,info,start,end,raw)
+                return _render_local_section(raw,out,off,duration)
+            except Exception as exc:
+                attempts.append(f"[{source_name} fragments {fmt.get('format_id')}] {exc}")
+            finally:
+                try: raw.unlink()
+                except OSError: pass
+        for vf in videos[:3]:
+            for af in audios[:2]:
+                rv=SOURCE_DIR/f"{prefix}.fragv.{vf.get('format_id')}.bin"; ra=SOURCE_DIR/f"{prefix}.fraga.{af.get('format_id')}.bin"; out=SOURCE_DIR/f"{prefix}.mp4"
+                try:
+                    rv,vo=_download_fragment_window(vf,info,start,end,rv)
+                    ra,ao=_download_fragment_window(af,info,start,end,ra)
+                    return _render_local_section(rv,out,vo,duration,ra,ao)
+                except Exception as exc:
+                    attempts.append(f"[{source_name} fragments {vf.get('format_id')}+{af.get('format_id')}] {exc}")
+                finally:
+                    for x in (rv,ra):
+                        try: x.unlink()
+                        except OSError: pass
+        return None
+
+    # Fallback principal para HTTPS/dashy: proxy local por byte-range.
+    # Importante: os fragments criados por formats=dashy são blocos de 10 MiB
+    # do arquivo progressivo, não pedaços temporais. Por isso o proxy vem antes
+    # do concatenador de fragments: ele permite ao FFmpeg fazer seek correto no
+    # container sem abrir a URL GoogleVideo diretamente.
+    for name, info in sources:
+        combined_http, videos_http, audios_http = _http_range_proxy_candidates(info)
+        for fmt in combined_http[:2]:
+            out = SOURCE_DIR / f"{prefix}.mp4"
+            try:
+                got = _render_section_via_range_proxy(fmt, info, out, start, duration)
+                if got: return got
+            except Exception as exc:
+                attempts.append(f"[{name} range-proxy {fmt.get('format_id')}] {exc}")
+                try: out.unlink()
+                except OSError: pass
+        for vf in videos_http[:3]:
+            for af in audios_http[:2]:
+                out = SOURCE_DIR / f"{prefix}.mp4"
+                try:
+                    got = _render_section_via_range_proxy(vf, info, out, start, duration, af)
+                    if got: return got
+                except Exception as exc:
+                    attempts.append(f"[{name} range-proxy {vf.get('format_id')}+{af.get('format_id')}] {exc}")
+                    try: out.unlink()
+                    except OSError: pass
+
+    for name,info in sources:
+        got=try_hls(name,info)
+        if got: return got
+        got=try_fragments(name,info)
+        if got: return got
+
+    summaries=[]
+    for name,info in sources:
+        hc,hv,ha=_hls_format_candidates(info); fc,fv,fa=_fragment_format_candidates(info)
+        summaries.append(f"{name}: HLS={len(hc)}/{len(hv)}/{len(ha)}, fragments={len(fc)}/{len(fv)}/{len(fa)}")
+    last=(attempts[-1] if attempts else "; ".join(summaries))[-1200:]
+    raise HTTPException(502,
+        "O PO Token funcionou, mas não consegui concluir o corte nem pelo proxy local de byte-range nem pelos fallbacks segmentados. "
+        "Tentei proxy local HTTPS, HLS, DASH nativo e formatos dashy/incomplete, sem baixar o vídeo completo. "
+        f"Diagnóstico: {'; '.join(summaries)}. Última tentativa: {last}")
+
+def _vtt_time_seconds(value: str) -> float:
+    value = (value or "").strip().replace(",", ".")
+    parts = value.split(":")
+    try:
+        if len(parts) == 3:
+            h, m, sec = parts
+            return float(h) * 3600 + float(m) * 60 + float(sec)
+        if len(parts) == 2:
+            m, sec = parts
+            return float(m) * 60 + float(sec)
+    except ValueError:
+        pass
+    return 0.0
+
+
+def _clean_vtt_caption_line(raw: str) -> str:
+    """Remove marcações técnicas do WebVTT/YouTube sem alterar a fala."""
+    raw = html.unescape(str(raw or ""))
+    raw = re.sub(r"<\d{2}:\d{2}:\d{2}\.\d{3}>", "", raw)
+    raw = re.sub(r"<[^>]+>", "", raw)
+    # O YouTube usa >> para indicar troca de falante; isso não deve ser queimado no vídeo.
+    raw = re.sub(r"(?:^|\s)>>\s*", " ", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    return raw
+
+
+def _collapse_vtt_caption_lines(raw_lines: list[str]) -> str:
+    """Auto-legendas do YouTube costumam repetir/crescer a mesma frase dentro do cue."""
+    cleaned: list[str] = []
+    for raw in raw_lines:
+        text = _clean_vtt_caption_line(raw)
+        if not text:
+            continue
+        if cleaned and text == cleaned[-1]:
+            continue
+        # Em captions rolantes, a linha seguinte frequentemente contém a anterior inteira.
+        if cleaned and cleaned[-1].lower() in text.lower():
+            cleaned[-1] = text
+            continue
+        if cleaned and text.lower() in cleaned[-1].lower():
+            continue
+        cleaned.append(text)
+    # Evita "frase / frase / frase" no mesmo cue. Mantém blocos distintos quando existirem.
+    return " ".join(cleaned).strip()
+
+
+def _parse_vtt_subtitles(path: Path) -> list[dict]:
+    """Lê WebVTT do YouTube, limpa entidades/>> e reduz repetições das auto-legendas."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    result: list[dict] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if "-->" not in line:
+            i += 1
+            continue
+        left, right = line.split("-->", 1)
+        start = _vtt_time_seconds(left.strip().split()[0])
+        end = _vtt_time_seconds(right.strip().split()[0])
+        i += 1
+        raw_lines: list[str] = []
+        while i < len(lines) and lines[i].strip():
+            raw_lines.append(lines[i].strip())
+            i += 1
+        text = _collapse_vtt_caption_lines(raw_lines)
+        text = re.sub(r"\s+", " ", text).strip()
+        if text and end > start:
+            if result and start <= result[-1]["end"] + 0.35:
+                prev = result[-1]["text"]
+                # Cues consecutivos idênticos são apenas repetição da auto-legenda.
+                if text == prev:
+                    result[-1]["end"] = max(result[-1]["end"], end)
+                    i += 1
+                    continue
+            result.append({"start": start, "end": end, "text": text[:220]})
+        i += 1
+    return result
+
+
+def _youtube_auto_subtitles(video_id: str) -> list[dict]:
+    """Obtém legendas/auto-legendas reais do YouTube sem baixar o vídeo inteiro."""
+    prefix = SOURCE_DIR / f"{video_id}.captions"
+    # Reaproveita VTT já obtido no mesmo teste.
+    cached = sorted(SOURCE_DIR.glob(f"{video_id}.captions*.vtt"))
+    for candidate in cached:
+        parsed = _parse_vtt_subtitles(candidate)
+        if parsed:
+            return parsed
+
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    cmd = [
+        sys.executable, "-m", "yt_dlp",
+        "--no-playlist", "--force-ipv4",
+        "--js-runtimes", "node",
+        "--remote-components", "ejs:github",
+    ] + _pot_yt_args("mweb") + [
+        "--skip-download",
+        "--write-subs", "--write-auto-subs",
+        "--sub-langs", "pt-BR,pt,en",
+        "--sub-format", "vtt",
+        "-o", str(prefix) + ".%(ext)s",
+        url,
     ]
     try:
-        subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+        subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=False, timeout=180,
+        )
+    except Exception:
+        return []
+
+    # yt-dlp inclui o idioma antes da extensão, ex.: captions.pt.vtt
+    candidates = sorted(SOURCE_DIR.glob(f"{video_id}.captions*.vtt"))
+    language_priority = ["pt-BR", "pt", "en"]
+    for lang in language_priority:
+        for candidate in candidates:
+            if f".{lang}." in candidate.name or candidate.name.endswith(f".{lang}.vtt"):
+                parsed = _parse_vtt_subtitles(candidate)
+                if parsed:
+                    return parsed
+    for candidate in candidates:
+        parsed = _parse_vtt_subtitles(candidate)
+        if parsed:
+            return parsed
+    return []
+
+
+def _subtitles_for_interval(subtitles: list[dict], start: float, end: float) -> list[dict]:
+    selected = []
+    for item in subtitles or []:
+        try:
+            a = float(item.get("start", 0))
+            b = float(item.get("end", 0))
+        except (TypeError, ValueError):
+            continue
+        if b <= start or a >= end:
+            continue
+        selected.append({"start": a, "end": b, "text": str(item.get("text") or "").strip()})
+    return selected
+
+
+def _relative_subtitles(subtitles: list[dict] | None, original_start: float) -> list[dict]:
+    """Converte timestamps absolutos do Gemini para a timeline do trecho baixado."""
+    result = []
+    for item in subtitles or []:
+        start = _seconds(item.get("start")) - original_start
+        end = _seconds(item.get("end")) - original_start
+        text = str(item.get("text") or "").strip()
+        if not text or end <= 0 or end <= start:
+            continue
+        result.append({"start": max(0.0, start), "end": max(0.0, end), "text": text})
+    return result
+
+
+def _ass_time(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = seconds % 60
+    return f"{hours}:{minutes:02d}:{secs:05.2f}"
+
+
+def _wrap_caption_text(text: str, max_chars: int = 30, max_lines: int = 2) -> str:
+    """Quebra legenda em linhas curtas para permanecer centralizada dentro do 9:16."""
+    words = re.sub(r"\s+", " ", str(text or "")).strip().split()
+    if not words:
+        return ""
+    lines: list[str] = []
+    current: list[str] = []
+    for word in words:
+        candidate = " ".join(current + [word])
+        if not current or len(candidate) <= max_chars:
+            current.append(word)
+            continue
+        lines.append(" ".join(current))
+        current = [word]
+        if len(lines) >= max_lines - 1:
+            break
+    if current and len(lines) < max_lines:
+        used = sum(len(line.split()) for line in lines)
+        remaining = words[used:]
+        last: list[str] = []
+        for word in remaining:
+            candidate = " ".join(last + [word])
+            if last and len(candidate) > max_chars:
+                break
+            last.append(word)
+        if last:
+            lines.append(" ".join(last))
+    return r"\N".join(lines[:max_lines])
+
+
+def _write_ass_subtitles(job_id: int, subtitles: list[dict] | None, clip_start: float, clip_seconds: float) -> Path | None:
+    if not subtitles:
+        return None
+    events = []
+    clip_end = clip_start + clip_seconds
+    for item in subtitles:
+        abs_start = _seconds(item.get("start"))
+        abs_end = _seconds(item.get("end"))
+        text = str(item.get("text") or "").strip()
+        if not text or abs_end <= abs_start:
+            continue
+        # O Gemini devolve timestamps absolutos do vídeo. Aqui convertemos para o tempo do Short.
+        if abs_end <= clip_start or abs_start >= clip_end:
+            continue
+        rel_start = max(0.0, abs_start - clip_start)
+        rel_end = min(clip_seconds, abs_end - clip_start)
+        if rel_end <= rel_start:
+            continue
+        clean = text.replace("\n", " ").replace("\r", " ").replace("{", "(").replace("}", ")")
+        clean = _wrap_caption_text(clean, 34, 2)
+        events.append(f"Dialogue: 0,{_ass_time(rel_start)},{_ass_time(rel_end)},Default,,0,0,0,,{clean}")
+    if not events:
+        return None
+    path = CLIP_DIR / f"clip-{job_id}.ass"
+    ass = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H78000000,-1,0,0,0,100,100,0,0,3,2,0,2,110,110,250,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+""" + "\n".join(events) + "\n"
+    path.write_text(ass, encoding="utf-8-sig")
+    return path
+
+
+def _make_clip(source: Path, job_id: int, start: float, seconds: float, crop_x: float | None = None, output_format: str = "short", subtitles: list[dict] | None = None, focus_sequence: list[dict] | None = None, creator_crop_x: float | None = None, creator_box: dict | None = None, layout_mode: str = "auto") -> Path:
+    output = CLIP_DIR / f"clip-{job_id}.mp4"
+    ass_path = _write_ass_subtitles(job_id, subtitles, start, seconds)
+
+    if output_format == "horizontal":
+        vf = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
+        if ass_path:
+            vf = f"{vf},ass={ass_path.name}"
+        cmd = ["ffmpeg","-y","-ss",str(round(start,2)),"-i",str(source),"-t",str(round(seconds,2)),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)]
+    else:
+        action_x = max(0.08, min(0.92, float(crop_x if crop_x is not None else 0.5)))
+        # O gameplay sempre preenche 9:16. A facecam entra como PIP somente quando
+        # a IA marcar uma reação/fala do criador, preservando o contexto do jogo.
+        gameplay_segments=[]; creator_segments=[]
+        for item in (focus_sequence or []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                a=max(0.0,float(item.get("start",0))); b=min(float(seconds),float(item.get("end",seconds)))
+            except (TypeError,ValueError):
+                continue
+            if b <= a: continue
+            focus=str(item.get("focus") or "").lower()
+            if any(k in focus for k in ("creator","youtuber","face","reaction","streamer")):
+                creator_segments.append((a,b))
+            elif any(k in focus for k in ("game","action","jogo","gameplay")):
+                try: pos=max(0.08,min(0.92,float(item.get("crop_x",action_x))))
+                except (TypeError,ValueError): pos=action_x
+                gameplay_segments.append((a,b,pos))
+        expr=f"{action_x:.4f}"
+        for a,b,pos in reversed(gameplay_segments):
+            expr=f"if(between(t\\,{a:.3f}\\,{b:.3f})\\,{pos:.4f}\\,{expr})"
+        base=f"scale=-2:1920,crop=1080:1920:(iw-1080)*({expr}):0"
+
+        force_pip = layout_mode == "gameplay_creator"
+        show_pip = force_pip or bool(creator_segments)
+        if show_pip:
+            box = creator_box if isinstance(creator_box, dict) else {}
+            try:
+                bx=max(0.0,min(0.95,float(box.get("x",0.70))))
+                by=max(0.0,min(0.90,float(box.get("y",0.02))))
+                bw=max(0.12,min(0.50,float(box.get("w",0.28))))
+                bh=max(0.12,min(0.55,float(box.get("h",0.34))))
+            except (TypeError,ValueError):
+                bx,by,bw,bh=0.70,0.02,0.28,0.34
+            if bx+bw>1: bx=max(0.0,1-bw)
+            if by+bh>1: by=max(0.0,1-bh)
+            if force_pip:
+                enable="1"
+            else:
+                enable="+".join([f"between(t\\,{a:.3f}\\,{b:.3f})" for a,b in creator_segments]) or "0"
+            fc=(
+                f"[0:v]split=2[base][face];"
+                f"[base]{base}[bg];"
+                f"[face]crop=iw*{bw:.4f}:ih*{bh:.4f}:iw*{bx:.4f}:ih*{by:.4f},scale=430:-2[pip];"
+                f"[bg][pip]overlay=W-w-36:72:enable={enable}[mix]"
+            )
+            out_label="mix"
+            if ass_path:
+                fc += f";[mix]ass={ass_path.name}[vout]"
+                out_label="vout"
+            cmd=["ffmpeg","-y","-ss",str(round(start,2)),"-i",str(source),"-t",str(round(seconds,2)),"-filter_complex",fc,"-map",f"[{out_label}]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)]
+        else:
+            vf=base
+            if ass_path: vf=f"{vf},ass={ass_path.name}"
+            cmd=["ffmpeg","-y","-ss",str(round(start,2)),"-i",str(source),"-t",str(round(seconds,2)),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)]
+
+    try:
+        subprocess.run(cmd, cwd=str(CLIP_DIR), capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     except subprocess.CalledProcessError as exc:
-        raise HTTPException(500, f"FFmpeg não conseguiu criar o corte: {exc.stderr[-800:]}")
+        raise HTTPException(500, f"FFmpeg não conseguiu criar o corte: {exc.stderr[-1200:]}")
     if not output.exists() or output.stat().st_size < 10_000:
         raise HTTPException(500, "O arquivo do corte não foi gerado corretamente.")
     return output
@@ -537,117 +1838,901 @@ async def upload_editor_source(video_id: str, request: Request, file: UploadFile
 def prepare_editor_source(video_id: str, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
-    if not request.session.get("youtube_access_token"):
-        raise HTTPException(401, "Conecte o YouTube.")
 
     source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
     if source_mode == "upload":
         source = _uploaded_source(video_id)
-        if not source:
-            request.session.pop(f"source_mode:{video_id}", None)
-            source_mode = "youtube"
-            source = _download_youtube_video(video_id)
-    else:
-        source = _download_youtube_video(video_id)
+        if source:
+            total = _duration_seconds(source)
+            rel = source.relative_to(MEDIA_DIR).as_posix()
+            return {
+                "video_id": video_id,
+                "duration_seconds": round(total, 2),
+                "source_url": f"/media/{rel}",
+                "source_mode": "upload",
+            }
+        request.session.pop(f"source_mode:{video_id}", None)
 
-    total = _duration_seconds(source)
-    rel = source.relative_to(MEDIA_DIR).as_posix()
+    # IMPORTANTE: no modo YouTube o editor guiado NÃO baixa o vídeo inteiro.
+    # Ele recebe apenas duração + embed para o usuário escolher o intervalo.
+    meta = _youtube_metadata(video_id)
     return {
         "video_id": video_id,
-        "duration_seconds": round(total, 2),
-        "source_url": f"/media/{rel}",
-        "source_mode": source_mode,
+        "duration_seconds": round(meta["duration_seconds"], 2),
+        "source_url": None,
+        "embed_url": meta["embed_url"],
+        "title": meta["title"],
+        "thumbnail": meta["thumbnail"],
+        "source_mode": "youtube_link",
     }
+
+
+@app.post("/api/editor/preview")
+def create_guided_preview(body: GuidedPreviewCreate, request: Request):
+    if not request.session.get("user"):
+        raise HTTPException(401, "Faça login.")
+    half = max(5.0, min(30.0, body.window_seconds / 2))
+    start = max(0.0, float(body.center_seconds) - half)
+    end = start + min(60, body.window_seconds)
+    preview_id = int(datetime.now(timezone.utc).timestamp()*1000)
+    section = _download_youtube_section(body.video_id, start, end, preview_id)
+    ext = section.suffix.lower() or ".mp4"
+    target = CLIP_DIR / f"guided-preview-{preview_id}{ext}"
+    try:
+        section.replace(target)
+    except OSError:
+        import shutil
+        shutil.copy2(section, target)
+        try: section.unlink()
+        except OSError: pass
+    return {"preview_url": f"/media/clips/{target.name}", "start_seconds": round(start,2), "end_seconds": round(end,2)}
+
 
 @app.post("/api/jobs/guided")
 def create_guided_job(body: GuidedJobCreate, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
-    if not request.session.get("youtube_access_token"):
-        raise HTTPException(401, "Conecte o YouTube.")
+    if body.format not in {"short", "horizontal"}:
+        raise HTTPException(422, "Formato inválido.")
+
     source_mode = request.session.get(f"source_mode:{body.video_id}", "youtube")
+    job_id = int(datetime.now(timezone.utc).timestamp()*1000)
+    requested_start = max(0.0, float(body.start_seconds))
+    requested_end = float(body.end_seconds)
+    if requested_end <= requested_start:
+        raise HTTPException(422, "O fim do corte precisa ser maior que o início.")
+
+    max_seconds = 180 if body.format == "short" else 600
+    if requested_end - requested_start > max_seconds:
+        label = "3 minutos" if body.format == "short" else "10 minutos"
+        raise HTTPException(422, f"O corte guiado pode ter no máximo {label} neste beta.")
+
+    section_source = None
     if source_mode == "upload":
         source = _uploaded_source(body.video_id)
         if not source:
-            raise HTTPException(409, "O arquivo enviado não está mais disponível. Envie novamente ou tente a captura pelo YouTube.")
+            raise HTTPException(409, "O arquivo enviado não está mais disponível. Envie novamente ou use o link do YouTube.")
+        total = _duration_seconds(source)
+        start = min(requested_start, max(0.0, total - 1))
+        end = min(requested_end, total)
+        if end <= start:
+            raise HTTPException(422, "O intervalo escolhido está fora da duração do vídeo.")
+        abs_subs=_subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
+        _make_clip(source, job_id, start, end-start, body.crop_x if body.format == "short" else None, body.format, subtitles=abs_subs, focus_sequence=body.focus_sequence, creator_box=body.creator_box, layout_mode=body.layout_mode)
+        effective_source_mode = "guided_upload"
     else:
-        source = _download_youtube_video(body.video_id)
-    total = _duration_seconds(source)
-    start = min(float(body.start_seconds), max(0.0, total - 1))
-    end = min(float(body.end_seconds), total)
-    if end <= start:
-        raise HTTPException(422, "O fim do corte precisa ser maior que o início.")
-    if end - start > 180:
-        raise HTTPException(422, "Neste MVP, o corte guiado pode ter no máximo 180 segundos.")
-    job_id = int(datetime.now(timezone.utc).timestamp()*1000)
-    if body.format not in {"short", "horizontal"}:
-        raise HTTPException(422, "Formato inválido.")
-    _make_clip(source, job_id, start, end-start, body.crop_x if body.format == "short" else None, body.format)
+        # Não prepara/baixa o vídeo inteiro. Baixa SOMENTE o intervalo escolhido.
+        start, end = requested_start, requested_end
+        section_source = _download_youtube_section(body.video_id, start, end, job_id)
+        try:
+            abs_subs=_subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
+            rel_subs=_relative_subtitles(abs_subs,start)
+            _make_clip(section_source, job_id, 0.0, end-start, body.crop_x if body.format == "short" else None, body.format, subtitles=rel_subs, focus_sequence=body.focus_sequence, creator_box=body.creator_box, layout_mode=body.layout_mode)
+        finally:
+            try:
+                section_source.unlink()
+            except OSError:
+                pass
+        effective_source_mode = "guided_youtube_section"
+
+    elapsed = max(1, round(end-start))
+    duration_label = f"{elapsed//60}min {elapsed%60:02d}s" if elapsed >= 60 else f"{elapsed}s"
     job = {
-        "id": job_id, "source": body.video_id, "type": "Short" if body.format == "short" else "Horizontal",
-        "title": "Corte guiado 9:16" if body.format == "short" else "Corte guiado 16:9", "duration": f"{round(end-start)}s",
+        "id": job_id, "owner_id": _owner_id(request), "source": body.video_id, "type": "Short" if body.format == "short" else "Video",
+        "title": "Corte guiado 9:16" if body.format == "short" else "Corte guiado 16:9", "duration": duration_label,
         "start_seconds": round(start, 1), "end_seconds": round(end, 1),
         "score": None, "status": "Pronto para aprovação",
         "preview_url": f"/media/clips/clip-{job_id}.mp4",
-        "settings": body.model_dump(), "source_mode": "guided",
+        "settings": body.model_dump(), "source_mode": effective_source_mode,
         "crop_x": body.crop_x if body.format == "short" else None,
-        "format": body.format,
-        "publication": None,
+        "creator_box": body.creator_box if body.format == "short" else None,
+        "focus_sequence": body.focus_sequence if body.format == "short" else [],
+        "layout_mode": body.layout_mode if body.format == "short" else "auto",
+        "subtitles": abs_subs if 'abs_subs' in locals() else [],
+        "subtitles_burned": bool(abs_subs) if 'abs_subs' in locals() else False,
+        "format": body.format, "publication": None,
     }
     JOBS.insert(0, job)
-    return {"created": [job]}
+    return {"created": [job], "optimized_section": source_mode != "upload"}
+
+
+def _youtube_video_id(value: str) -> str:
+    text = (value or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", text):
+        return text
+    patterns = [
+        r"(?:youtube\.com/watch\?(?:[^#\s]*&)?v=)([A-Za-z0-9_-]{11})",
+        r"(?:youtu\.be/)([A-Za-z0-9_-]{11})",
+        r"(?:youtube\.com/shorts/)([A-Za-z0-9_-]{11})",
+        r"(?:youtube\.com/live/)([A-Za-z0-9_-]{11})",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(1)
+    raise HTTPException(422, "Cole um link público válido do YouTube.")
+
+def _youtube_public_url(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+def _resolve_job_video(body: JobCreate) -> tuple[str, str]:
+    video_id = _youtube_video_id(body.video_url or body.video_id)
+    return video_id, _youtube_public_url(video_id)
+
+def _seconds(value):
+    if isinstance(value, (int, float)): return float(value)
+    text = str(value or "0").strip()
+    if text.replace(".", "", 1).isdigit(): return float(text)
+    try:
+        nums = [float(x) for x in text.split(":")]
+        if len(nums) == 3: return nums[0]*3600 + nums[1]*60 + nums[2]
+        if len(nums) == 2: return nums[0]*60 + nums[1]
+    except ValueError: pass
+    return 0.0
+
+def _extract_json(text: str):
+    text = (text or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"): text = text[4:].strip()
+    try: return json.loads(text)
+    except Exception:
+        start, end = text.find("{"), text.rfind("}")
+        if start >= 0 and end > start: return json.loads(text[start:end+1])
+        raise HTTPException(502, "O Gemini respondeu em um formato inesperado.")
+
+
+def _openai_response_text(data: dict) -> str:
+    if isinstance(data.get("output_text"), str):
+        return data["output_text"]
+    texts = []
+    for item in data.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        for content in item.get("content") or []:
+            if isinstance(content, dict) and content.get("type") in {"output_text", "text"}:
+                text = content.get("text")
+                if isinstance(text, str):
+                    texts.append(text)
+    return "\n".join(texts).strip()
+
+
+def _openai_post(payload: dict, timeout: int = 180) -> dict:
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise HTTPException(503, "Configure OPENAI_API_KEY para ativar a IA da OpenAI no Corta Pra Mim.")
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    last = None
+    for attempt, delay in enumerate((1, 3, 7), start=1):
+        try:
+            r = requests.post("https://api.openai.com/v1/responses", headers=headers, json=payload, timeout=timeout)
+        except requests.RequestException as exc:
+            last = f"Falha de conexão com a OpenAI: {exc}"
+            if attempt < 3:
+                time.sleep(delay)
+                continue
+            raise HTTPException(502, last)
+        if r.ok:
+            return r.json()
+        try:
+            err = r.json().get("error", {})
+            message = err.get("message") or r.text[:700]
+            code = err.get("code") or err.get("type") or ""
+        except Exception:
+            message, code = r.text[:700], ""
+        low = f"{message} {code}".lower()
+        if r.status_code == 429 or "quota" in low or "billing" in low or "insufficient_quota" in low:
+            raise HTTPException(429, "A OpenAI ficou sem crédito/cota para esta análise. Confira Uso e Cobrança na plataforma da OpenAI.")
+        if r.status_code in {500, 502, 503, 504} and attempt < 3:
+            last = message
+            time.sleep(delay)
+            continue
+        raise HTTPException(502 if r.status_code >= 500 else r.status_code, f"OpenAI: {message}")
+    raise HTTPException(502, f"OpenAI: {last or 'falha inesperada'}")
+
+
+def _caption_transcript_lines(subtitles: list[dict]) -> list[str]:
+    lines = []
+    last_text = None
+    for item in subtitles or []:
+        text = re.sub(r"\s+", " ", str(item.get("text") or "")).strip()
+        if not text or text == last_text:
+            continue
+        start = float(item.get("start") or 0)
+        end = float(item.get("end") or start)
+        lines.append(f"[{_clock(start)}-{_clock(end)}] {text}")
+        last_text = text
+    return lines
+
+
+def _chunk_transcript(lines: list[str], max_chars: int = 120000) -> list[str]:
+    chunks, current, size = [], [], 0
+    for line in lines:
+        extra = len(line) + 1
+        if current and size + extra > max_chars:
+            chunks.append("\n".join(current))
+            current, size = [], 0
+        current.append(line)
+        size += extra
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def _extract_candidate_frames(clip: Path, tag: str, count: int = 3) -> list[str]:
+    duration = max(1.0, _duration_seconds(clip))
+    points = [duration * x for x in (0.22, 0.50, 0.78)][:count]
+    out = []
+    for i, at in enumerate(points):
+        frame = SOURCE_DIR / f"verify-{tag}-{i}.jpg"
+        cmd = ["ffmpeg", "-y", "-ss", f"{at:.2f}", "-i", str(clip), "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "5", str(frame)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45)
+        if proc.returncode == 0 and frame.exists() and frame.stat().st_size:
+            data = base64.b64encode(frame.read_bytes()).decode("ascii")
+            out.append("data:image/jpeg;base64," + data)
+        try:
+            frame.unlink()
+        except OSError:
+            pass
+    return out
+
+
+def _openai_text_candidates(body: JobCreate, subtitles: list[dict]) -> list[dict]:
+    lines = _caption_transcript_lines(subtitles)
+    if not lines:
+        return []
+    chunks = _chunk_transcript(lines)
+    model = os.getenv("OPENAI_TEXT_MODEL", "gpt-5.6-luna")
+    target = min(20, max(body.quantity * 3, 8))
+    keywords = ", ".join(body.keywords) if body.keywords else "nenhuma obrigatória"
+    all_candidates = []
+    per_chunk = min(8, max(3, math.ceil(target / max(1, len(chunks))) + 1))
+    for idx, transcript in enumerate(chunks):
+        prompt = (
+            f"Você é o primeiro filtro editorial do Corta Pra Mim. Analise esta PARTE de uma transcrição com timestamps de um vídeo/live e escolha até {per_chunk} candidatos realmente fortes.\n"
+            f"Objetivo do usuário: {body.focus}. Palavras-chave: {keywords}. Formato: {body.format}. Duração de cada candidato: {body.min_seconds} a {body.max_seconds} segundos.\n"
+            "Priorize acontecimento real, reação forte, humor, surpresa, discussão, informação marcante, mudança de situação ou jogada. Penalize abertura, espera, silêncio, pedidos de like, leitura de chat sem contexto e fala genérica. O corte precisa funcionar sozinho e ter começo, acontecimento e fechamento.\n"
+            f"Você está na parte {idx+1} de {len(chunks)}. Use SOMENTE timestamps existentes na transcrição.\n"
+            'Retorne SOMENTE JSON válido: {"highlights":[{"start":"HH:MM:SS","end":"HH:MM:SS","score":90,"title":"título curto","reason":"por que vale o corte","caption":"resumo curto"}]}.\n\n'
+            "TRANSCRIÇÃO:\n" + transcript
+        )
+        data = _openai_post({"model": model, "input": prompt, "max_output_tokens": 5000}, timeout=180)
+        try:
+            parsed = _extract_json(_openai_response_text(data))
+        except Exception:
+            continue
+        for h in parsed.get("highlights", []) if isinstance(parsed, dict) else []:
+            a, b = _seconds(h.get("start")), _seconds(h.get("end"))
+            if b <= a:
+                continue
+            dur = b-a
+            if dur < max(6, body.min_seconds-3) or dur > body.max_seconds+5:
+                continue
+            all_candidates.append({
+                "start": a, "end": b,
+                "score": max(0, min(100, int(h.get("score") or 0))),
+                "title": str(h.get("title") or "Candidato editorial")[:100],
+                "reason": str(h.get("reason") or "")[:500],
+                "caption": str(h.get("caption") or "")[:1000],
+            })
+    all_candidates.sort(key=lambda h: h["score"], reverse=True)
+    chosen = []
+    for h in all_candidates:
+        if any(abs(h["start"]-x["start"]) < max(20, body.max_seconds) for x in chosen):
+            continue
+        chosen.append(h)
+        if len(chosen) >= target:
+            break
+    return chosen
+
+
+def _openai_visual_rank(body: JobCreate, video_id: str, candidates: list[dict], subtitles: list[dict]) -> list[dict]:
+    if not candidates:
+        return []
+    model = os.getenv("OPENAI_VISION_MODEL", "gpt-5.6-luna")
+    verify = candidates[:min(10, max(body.quantity * 2, 6))]
+    content = [{"type": "input_text", "text": (
+        f"Você é o editor final do Corta Pra Mim. Compare os {len(verify)} candidatos abaixo. Cada candidato inclui transcrição e até 3 frames do trecho. "
+        f"Escolha exatamente os melhores {body.quantity}, priorizando força do acontecimento, clareza, reação/ação visual e capacidade de funcionar sozinho. "
+        "Para Shorts 9:16, estime action_crop_x (0 esquerda, 1 direita), creator_box x/y/w/h se houver facecam e uma focus_sequence simples relativa ao início do corte. "
+        "Nesta etapa NÃO escreva o título/descrição final de publicação: apenas selecione e compreenda o acontecimento. Não altere start/end. Retorne SOMENTE JSON válido com highlights contendo candidate_id, score, reason, action_crop_x, creator_crop_x, creator_box e focus_sequence."
+    )}]
+    temp_clips = []
+    for i, h in enumerate(verify):
+        a, b = h["start"], h["end"]
+        transcript = " ".join(x["text"] for x in _subtitles_for_interval(subtitles, a, b))[:5000]
+        content.append({"type": "input_text", "text": f"CANDIDATO {i}: {_clock(a)} → {_clock(b)} | score inicial {h['score']} | {h['title']} | {h['reason']} | fala: {transcript}"})
+        try:
+            clip = _download_youtube_section(video_id, a, b, 900000 + i)
+            temp_clips.append(clip)
+            for data_url in _extract_candidate_frames(clip, f"{video_id}-{i}"):
+                content.append({"type": "input_image", "image_url": data_url, "detail": "low"})
+        except Exception:
+            pass
+    try:
+        data = _openai_post({"model": model, "input": [{"role": "user", "content": content}], "max_output_tokens": 7000}, timeout=240)
+        parsed = _extract_json(_openai_response_text(data))
+        ranked = []
+        for item in parsed.get("highlights", []) if isinstance(parsed, dict) else []:
+            try:
+                cid = int(item.get("candidate_id"))
+            except Exception:
+                continue
+            if cid < 0 or cid >= len(verify):
+                continue
+            base = dict(verify[cid])
+            box = item.get("creator_box") if isinstance(item.get("creator_box"), dict) else None
+            if box:
+                try:
+                    box = {k: max(0.0, min(1.0, float(box.get(k, d)))) for k, d in {"x":0.70,"y":0.02,"w":0.28,"h":0.34}.items()}
+                except Exception:
+                    box = None
+            base.update({
+                "score": max(0, min(100, int(item.get("score") or base["score"]))),
+                "reason": str(item.get("reason") or base["reason"])[:500],
+                "crop_x": max(0.08, min(0.92, float(item.get("action_crop_x", 0.5) or 0.5))) if body.format == "short" else None,
+                "creator_crop_x": max(0.04, min(0.96, float(item.get("creator_crop_x", 0.93) or 0.93))) if body.format == "short" else None,
+                "creator_box": box if body.format == "short" else None,
+                "focus_sequence": [x for x in (item.get("focus_sequence") or []) if isinstance(x, dict)][:16] if body.format == "short" else [],
+                "openai_model": model,
+            })
+            ranked.append(base)
+        ranked.sort(key=lambda h: h["score"], reverse=True)
+        if ranked:
+            return ranked[:body.quantity]
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+    finally:
+        for clip in temp_clips:
+            try:
+                clip.unlink()
+            except OSError:
+                pass
+    out = []
+    for h in verify[:body.quantity]:
+        h = dict(h)
+        h.update({"crop_x": 0.5 if body.format == "short" else None, "creator_crop_x": 0.93 if body.format == "short" else None, "creator_box": None, "focus_sequence": [], "openai_model": model + " (texto)"})
+        out.append(h)
+    return out
+
+
+
+def _openai_finalize_metadata(body: JobCreate, video_id: str, finalists: list[dict], subtitles: list[dict]) -> list[dict]:
+    """Cria texto editorial somente DEPOIS de o corte final ter sido escolhido.
+
+    A varredura longa continua barata (transcrição), o ranking usa poucos frames e esta
+    etapa final olha cada vencedor isoladamente com mais amostras visuais + toda a fala
+    disponível no intervalo. Assim título/descrição/justificativa descrevem o que de fato
+    aconteceu no corte, e não uma hipótese criada durante a busca inicial.
+    """
+    if not finalists:
+        return finalists
+    model = os.getenv("OPENAI_FINAL_MODEL", os.getenv("OPENAI_VISION_MODEL", "gpt-5.6-luna"))
+    result = []
+    for idx, base0 in enumerate(finalists):
+        base = dict(base0)
+        a, b = float(base["start"]), float(base["end"])
+        interval_subs = _subtitles_for_interval(subtitles, a, b)
+        transcript = " ".join(str(x.get("text") or "") for x in interval_subs)
+        transcript = re.sub(r"\s+", " ", transcript).strip()[:12000]
+        content = [{"type":"input_text","text":(
+            "Você é o editor de publicação do Corta Pra Mim. Este trecho JÁ FOI ESCOLHIDO como corte final. "
+            "Agora analise somente este corte do começo ao fim usando a transcrição e os frames abaixo. "
+            "O texto final precisa descrever o ACONTECIMENTO REAL visto no vídeo, e não apenas repetir falas. "
+            "Em gameplay, interprete HUD, combate, eliminações, perigo, virada, morte/queda, reação da facecam e desfecho quando estiverem visíveis. "
+            "Não invente nomes de armas, quantidade de kills, jogadores ou fatos que não estejam claros. "
+            "Crie um título natural e específico em português do Brasil, sem clickbait falso e sem usar 'Novo Short'. "
+            "A caption deve ser uma descrição curta do contexto real do corte. A reason deve explicar por que esse momento funciona sozinho. "
+            "Retorne SOMENTE JSON válido: {\"title\":\"...\",\"caption\":\"...\",\"reason\":\"...\",\"score\":95}.\n"
+            f"Trecho: {_clock(a)} → {_clock(b)}. Contexto do filtro anterior: {base.get('reason','')}.\n"
+            f"TRANSCRIÇÃO DO CORTE: {transcript or '[sem fala útil]'}"
+        )}]
+        clip = None
+        try:
+            clip = _download_youtube_section(video_id, a, b, 980000 + idx)
+            # Mais amostras do vencedor final que no ranking: começo, desenvolvimento e desfecho.
+            for data_url in _extract_candidate_frames(clip, f"final-{video_id}-{idx}", count=6):
+                content.append({"type":"input_image","image_url":data_url,"detail":"low"})
+            data = _openai_post({"model":model,"input":[{"role":"user","content":content}],"max_output_tokens":1800}, timeout=180)
+            parsed = _extract_json(_openai_response_text(data))
+            if isinstance(parsed, dict):
+                title = re.sub(r"\s+", " ", str(parsed.get("title") or "")).strip()
+                caption = re.sub(r"\s+", " ", str(parsed.get("caption") or "")).strip()
+                reason = re.sub(r"\s+", " ", str(parsed.get("reason") or "")).strip()
+                if title:
+                    base["title"] = title[:100]
+                if caption:
+                    base["caption"] = caption[:1000]
+                if reason:
+                    base["reason"] = reason[:500]
+                try:
+                    base["score"] = max(0, min(100, int(parsed.get("score") or base.get("score") or 0)))
+                except Exception:
+                    pass
+                base["openai_final_model"] = model
+        except Exception as exc:
+            # Texto final nunca deve derrubar um corte que já foi renderizável/selecionado.
+            base["metadata_warning"] = f"Texto final manteve fallback: {str(exc)[:180]}"
+        finally:
+            if clip:
+                try:
+                    clip.unlink()
+                except OSError:
+                    pass
+        result.append(base)
+    return result
+
+
+def _openai_highlights(body: JobCreate):
+    video_id, youtube_url = _resolve_job_video(body)
+    subtitles = _youtube_auto_subtitles(video_id)
+    if not subtitles:
+        raise HTTPException(422, "Não encontrei legenda/transcrição neste vídeo para fazer a varredura econômica com OpenAI. Use outro vídeo com legendas ou o modo guiado.")
+    candidates = _openai_text_candidates(body, subtitles)
+    if not candidates:
+        raise HTTPException(502, "A OpenAI leu a transcrição, mas não encontrou candidatos válidos dentro da duração escolhida.")
+    finalists = _openai_visual_rank(body, video_id, candidates, subtitles)
+    if finalists:
+        finalists = _openai_finalize_metadata(body, video_id, finalists, subtitles)
+    if not finalists:
+        raise HTTPException(502, "A OpenAI encontrou candidatos, mas não conseguiu fechar os melhores cortes.")
+    return youtube_url, finalists
+
+
+def _ai_highlights(body: JobCreate):
+    provider = (os.getenv("AI_PROVIDER") or ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")).strip().lower()
+    if provider == "openai":
+        return _openai_highlights(body)
+    return _gemini_highlights(body)
+
+def _gemini_highlights(body: JobCreate):
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(503, "Configure GEMINI_API_KEY para ativar a IA do Corta Pra Mim.")
+
+    # O modelo principal pode ser trocado pelo .env. Se ele estiver sobrecarregado,
+    # o Corta Pra Mim tenta novamente e depois troca automaticamente de modelo.
+    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
+    fallback_env = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash,gemini-3.1-flash-lite")
+    models = []
+    for candidate in [primary_model, *fallback_env.split(",")]:
+        candidate = candidate.strip()
+        if candidate and candidate not in models:
+            models.append(candidate)
+
+    _video_id, youtube_url = _resolve_job_video(body)
+    keywords = ", ".join(body.keywords) if body.keywords else "nenhuma palavra-chave obrigatória"
+    is_long_video = body.format == "horizontal"
+    content_label = "vídeos horizontais 16:9" if is_long_video else "Shorts verticais 9:16"
+    editorial_rule = (
+        "Escolha blocos longos e coerentes, com começo, desenvolvimento e fechamento. "
+        "Pode preservar contexto e transições úteis; evite juntar assuntos desconexos."
+        if is_long_video else
+        "Evite introduções vazias, silêncios, repetições e frases cortadas. Prefira gancho forte, "
+        "contexto suficiente, conclusão clara, emoção, humor, surpresa ou informação útil."
+    )
+    prompt = f"""Você é um editor profissional de vídeos para o Corta Pra Mim. Analise a LIVE INTEIRA, áudio E imagem, antes de escolher exatamente {body.quantity} melhores trechos independentes para {content_label}.
+Prioridade: {body.focus}. Palavras-chave: {keywords}.
+Cada trecho deve ter entre {body.min_seconds} e {body.max_seconds} segundos. {editorial_rule}
+REGRAS DE QUALIDADE: penalize fortemente abertura da live, tela de espera, cumprimentos, 'bora/bora que bora', pedidos de like, leitura de chat sem contexto, silêncio, menus e frases genéricas. Não escolha o começo só por ser o começo. Procure acontecimentos reais: jogada/kill, reação forte, humor, surpresa, discussão, informação marcante, mudança de situação ou momento visual importante. O trecho precisa funcionar sozinho e ter contexto + acontecimento + fechamento. Espalhe a busca pela duração total e não concentre todos os resultados na mesma região.
+Para Short 9:16, examine também a composição visual. Informe action_crop_x (0 a 1) para a área principal do gameplay/ação. Quando houver facecam, retorne creator_box com x,y,w,h normalizados (0 a 1) delimitando o quadrado do youtuber. creator_crop_x pode ser mantido por compatibilidade. Se a facecam estiver na borda direita use valor alto (aprox. 0.85–0.98); se estiver na esquerda use valor baixo (0.02–0.15). Gere focus_sequence com intervalos RELATIVOS ao início do corte (segundos) para mudar o foco visual durante o Short: use gameplay quando houver ação importante e aproxime o youtuber quando a reação/fala dele for o destaque. Evite posições nas bordas vazias/pretas. O vídeo será RECORTADO para preencher 9:16, nunca encaixado com barras pretas.
+Não tente transcrever legendas aqui: a legenda será obtida depois a partir da faixa de legenda/transcrição real do trecho.
+Retorne SOMENTE JSON válido, sem markdown, no formato: {{"highlights":[{{"start":"HH:MM:SS","end":"HH:MM:SS","score":95,"title":"título curto","reason":"explique o acontecimento real que torna o trecho bom","caption":"resumo curto","action_crop_x":0.45,"creator_crop_x":0.78,"creator_box":{{"x":0.72,"y":0.02,"w":0.26,"h":0.34}},"focus_sequence":[{{"start":0,"end":7,"crop_x":0.45,"focus":"gameplay"}},{{"start":7,"end":11,"crop_x":0.78,"focus":"creator"}}]}}]}}. Ordene do melhor score para o menor e não sobreponha trechos."""
+    payload = {
+        "contents": [{"parts": [{"file_data": {"file_uri": youtube_url}}, {"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25},
+    }
+
+    # 503/429/5xx costumam ser temporários. Fazemos 3 tentativas por modelo
+    # com espera crescente e, se necessário, seguimos para o próximo modelo.
+    last_status = 502
+    last_message = "O Gemini não conseguiu analisar o vídeo."
+    retry_delays = (2, 5, 10)
+    response = None
+    used_model = None
+
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        for attempt, delay in enumerate(retry_delays, start=1):
+            try:
+                r = requests.post(url, params={"key": api_key}, json=payload, timeout=240)
+            except requests.RequestException as exc:
+                last_status = 502
+                last_message = f"Não consegui conectar ao Gemini ({model}): {exc}"
+                if attempt < len(retry_delays):
+                    time.sleep(delay)
+                    continue
+                break
+
+            if r.ok:
+                response = r
+                used_model = model
+                break
+
+            last_status = r.status_code
+            try:
+                err = r.json().get("error", {})
+                err_message = err.get("message") or r.text[:500]
+            except Exception:
+                err_message = r.text[:500]
+            last_message = f"Gemini ({model}) não conseguiu analisar o vídeo: {err_message}"
+
+            # Vídeos/lives muito longos podem ultrapassar o contexto do modelo quando o
+            # YouTube é enviado com a amostragem padrão (1 fps). Sem alterar o fluxo que
+            # já funciona para vídeos normais, fazemos uma segunda tentativa específica
+            # apenas para o erro de limite de tokens, reduzindo a amostragem visual e a
+            # resolução. O áudio continua disponível ao Gemini; só reduzimos a quantidade
+            # de frames usados para entender a live inteira.
+            token_limit_error = (
+                r.status_code == 400 and
+                ("input token count exceeds" in err_message.lower() or
+                 "maximum number of tokens" in err_message.lower())
+            )
+            if token_limit_error:
+                for low_fps in (0.10, 0.05):
+                    compact_payload = {
+                        "contents": [{"parts": [
+                            {
+                                "fileData": {"fileUri": youtube_url},
+                                "videoMetadata": {"fps": low_fps},
+                                "mediaResolution": {"level": "MEDIA_RESOLUTION_LOW"},
+                                "mediaProcessing": "STATIC",
+                            },
+                            {"text": prompt},
+                        ]}],
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25},
+                    }
+                    try:
+                        compact = requests.post(url, params={"key": api_key}, json=compact_payload, timeout=300)
+                    except requests.RequestException as exc:
+                        last_message = f"Não consegui conectar ao Gemini ({model}) no modo de vídeo longo: {exc}"
+                        continue
+                    if compact.ok:
+                        response = compact
+                        used_model = model
+                        break
+                    try:
+                        compact_err = compact.json().get("error", {})
+                        compact_message = compact_err.get("message") or compact.text[:500]
+                    except Exception:
+                        compact_message = compact.text[:500]
+                    last_status = compact.status_code
+                    last_message = f"Gemini ({model}) não conseguiu analisar o vídeo longo: {compact_message}"
+                    # Se 0.10 fps ainda ultrapassar o contexto, 0.05 fps é tentado.
+                    if not (compact.status_code == 400 and
+                            ("input token count exceeds" in compact_message.lower() or
+                             "maximum number of tokens" in compact_message.lower())):
+                        break
+                if response is not None:
+                    break
+
+            retryable = r.status_code in {429, 500, 502, 503, 504}
+            if retryable and attempt < len(retry_delays):
+                time.sleep(delay)
+                continue
+            break
+
+        if response is not None:
+            break
+
+    # Para lives longas ou quando o processamento estático do YouTube estoura o contexto/
+    # retorna erro interno, tenta o modo AGENTIC da API Interactions. Ele navega pela
+    # timeline sob demanda em vez de colocar a live inteira no contexto. Não altera a
+    # captura/range-proxy: esta etapa serve somente para escolher timestamps.
+    agentic_json = None
+    if response is None:
+        low = (last_message or "").lower()
+        should_agentic = (
+            "token" in low or "maximum number" in low or "internal error" in low
+            or last_status in {500, 502, 503, 504}
+        )
+        if should_agentic:
+            interaction_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+            for agentic_model in [m for m in models if m in {"gemini-3.7-flash", "gemini-3.5-flash-lite"}]:
+                agentic_payload = {
+                    "model": agentic_model,
+                    "input": [
+                        {"type": "video", "uri": youtube_url, "processing": "agentic"},
+                        {"type": "text", "text": prompt},
+                    ],
+                }
+                try:
+                    ar = requests.post(interaction_url, params={"key": api_key}, json=agentic_payload, timeout=600)
+                except requests.RequestException as exc:
+                    last_message = f"Não consegui conectar ao Gemini ({agentic_model}) no modo de vídeo longo: {exc}"
+                    continue
+                if not ar.ok:
+                    try:
+                        ae = ar.json().get("error", {})
+                        am = ae.get("message") or ar.text[:500]
+                    except Exception:
+                        am = ar.text[:500]
+                    last_status = ar.status_code
+                    last_message = f"Gemini ({agentic_model}) não conseguiu analisar a live no modo de vídeo longo: {am}"
+                    continue
+                data = ar.json()
+                # A resposta da Interactions pode expor o texto em output_text ou dentro
+                # da estrutura de outputs. Procura somente campos textuais para manter
+                # compatibilidade entre revisões beta da API.
+                texts = []
+                def _collect_text(x):
+                    if isinstance(x, dict):
+                        for k, v in x.items():
+                            if k in {"text", "output_text"} and isinstance(v, str): texts.append(v)
+                            else: _collect_text(v)
+                    elif isinstance(x, list):
+                        for v in x: _collect_text(v)
+                _collect_text(data)
+                for txt in reversed(texts):
+                    try:
+                        candidate = _extract_json(txt)
+                        if isinstance(candidate, dict) and candidate.get("highlights"):
+                            agentic_json = candidate
+                            used_model = agentic_model + " (agentic)"
+                            break
+                    except Exception:
+                        pass
+                if agentic_json is not None:
+                    break
+
+    if response is None and agentic_json is None:
+        status = last_status if 400 <= last_status < 500 and last_status != 429 else 502
+        raise HTTPException(status, f"{last_message} Tentamos automaticamente: {', '.join(models)} e modo de vídeo longo.")
+
+    try:
+        parsed = agentic_json if agentic_json is not None else _extract_json(response.json()["candidates"][0]["content"]["parts"][0]["text"])
+        highlights = parsed.get("highlights", [])
+    except (KeyError, IndexError, TypeError):
+        raise HTTPException(502, "O Gemini não devolveu os melhores momentos esperados.")
+
+    clean = []
+    for h in highlights[:body.quantity]:
+        start, end = _seconds(h.get("start")), _seconds(h.get("end"))
+        if end <= start:
+            continue
+        duration = end - start
+        if duration < body.min_seconds or duration > body.max_seconds + 2:
+            continue
+        subtitles = []
+        subtitle_limit = 600 if body.format == "horizontal" else 120
+        for sub in (h.get("subtitles") or [])[:subtitle_limit]:
+            if not isinstance(sub, dict):
+                continue
+            sub_start, sub_end = _seconds(sub.get("start")), _seconds(sub.get("end"))
+            sub_text = str(sub.get("text") or "").strip()[:180]
+            if sub_text and sub_end > sub_start:
+                subtitles.append({"start": sub_start, "end": sub_end, "text": sub_text})
+        clean.append({
+            "start": start,
+            "end": end,
+            "score": max(0, min(100, int(h.get("score") or 0))),
+            "title": str(h.get("title") or "Melhor momento")[:100],
+            "reason": str(h.get("reason") or "")[:500],
+            "caption": str(h.get("caption") or "")[:1000],
+            "subtitles": subtitles,
+            "crop_x": max(0.12, min(0.88, float(h.get("action_crop_x", h.get("crop_x", 0.5)) or 0.5))) if body.format == "short" else None,
+            "creator_crop_x": max(0.04, min(0.96, float(h.get("creator_crop_x", 0.93) or 0.93))) if body.format == "short" else None,
+            "creator_box": ({k: max(0.0, min(1.0, float((h.get("creator_box") or {}).get(k, d)))) for k,d in {"x":0.70,"y":0.02,"w":0.28,"h":0.34}.items()} if body.format == "short" else None),
+            "focus_sequence": [x for x in (h.get("focus_sequence") or []) if isinstance(x, dict)][:24] if body.format == "short" else [],
+            "gemini_model": used_model,
+        })
+
+    if not clean:
+        raise HTTPException(502, "A IA analisou o vídeo, mas não retornou cortes válidos dentro da duração escolhida.")
+    return youtube_url, clean
+
+
+def _gemini_window_suggestions(video_id: str, start: float, end: float, quantity: int = 3) -> list[dict]:
+    api_key=os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(503,"Configure GEMINI_API_KEY.")
+    models=[x.strip() for x in (os.getenv("GEMINI_MODELS") or "gemini-3.7-flash,gemini-3.5-flash,gemini-3.1-flash-lite").split(",") if x.strip()]
+    youtube_url=f"https://www.youtube.com/watch?v={video_id}"
+    prompt=f"""Analise SOMENTE a janela entre {_clock(start)} e {_clock(end)} deste vídeo. Encontre até {quantity} momentos independentes que realmente valham um Short. Evite silêncio, loading, fala genérica e trechos sem clímax. Cada sugestão deve ter começo e fim dentro da janela e durar entre 8 e 30 segundos. Para cada sugestão, identifique a área principal do gameplay (action_crop_x, 0 a 1), a caixa da facecam do criador se existir (creator_box com x,y,w,h normalizados) e focus_sequence relativo ao início do corte, marcando gameplay ou creator. Retorne JSON puro: {{\"highlights\":[{{\"start\":\"HH:MM:SS\",\"end\":\"HH:MM:SS\",\"score\":95,\"title\":\"título curto\",\"reason\":\"por que vale o corte\",\"action_crop_x\":0.45,\"creator_box\":{{\"x\":0.72,\"y\":0.02,\"w\":0.26,\"h\":0.34}},\"focus_sequence\":[{{\"start\":0,\"end\":6,\"focus\":\"gameplay\"}},{{\"start\":6,\"end\":10,\"focus\":\"creator\"}}]}}]}}"""
+    payload={"contents":[{"parts":[{"file_data":{"file_uri":youtube_url}},{"text":prompt}]}],"generationConfig":{"responseMimeType":"application/json","temperature":0.2}}
+    last=""
+    retry_delays=(2,5,10)
+    for model in models:
+        for attempt,delay in enumerate(retry_delays, start=1):
+            try:
+                r=requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",params={"key":api_key},json=payload,timeout=180)
+            except requests.RequestException as exc:
+                last=str(exc)
+                if attempt < len(retry_delays):
+                    time.sleep(delay); continue
+                break
+            if not r.ok:
+                last=r.text[:300]
+                if r.status_code in {429,500,502,503,504} and attempt < len(retry_delays):
+                    time.sleep(delay); continue
+                break
+            try:
+                parsed=_extract_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                out=[]
+                for h in parsed.get("highlights",[])[:quantity]:
+                    a=_seconds(h.get("start")); b=_seconds(h.get("end"))
+                    if a < start-1 or b > end+1 or b <= a: continue
+                    # A sugestão nunca pode extrapolar a janela local nem virar um Short longo.
+                    b=min(b,end,a+30.0)
+                    if b-a < 6: continue
+                    box=h.get("creator_box") if isinstance(h.get("creator_box"),dict) else None
+                    if box:
+                        box={k:max(0.0,min(1.0,float(box.get(k,d)))) for k,d in {"x":0.70,"y":0.02,"w":0.28,"h":0.34}.items()}
+                    focus=[]
+                    for x in (h.get("focus_sequence") or []):
+                        if not isinstance(x,dict): continue
+                        try:
+                            fa=max(0.0,float(x.get("start",0))); fb=min(b-a,float(x.get("end",b-a)))
+                        except (TypeError,ValueError): continue
+                        if fb > fa:
+                            focus.append({**x,"start":fa,"end":fb})
+                    out.append({"start":a,"end":b,"score":max(0,min(100,int(h.get("score") or 0))),"title":str(h.get("title") or "Sugestão")[:90],"reason":str(h.get("reason") or "")[:300],"crop_x":max(0.08,min(0.92,float(h.get("action_crop_x",0.5) or 0.5))),"creator_box":box,"focus_sequence":focus[:16]})
+                if out: return out
+                last="A IA não encontrou momentos válidos dentro desta janela."
+                break
+            except Exception as exc:
+                last=str(exc)
+                break
+    raise HTTPException(502,f"A IA não conseguiu sugerir momentos nessa prévia. {last[:180]}")
+
+@app.post("/api/editor/preview/suggestions")
+def guided_preview_suggestions(body: GuidedSuggestionCreate, request: Request):
+    if not request.session.get("user"):
+        raise HTTPException(401,"Faça login.")
+    if body.end_seconds <= body.start_seconds:
+        raise HTTPException(422,"Janela inválida.")
+    return {"suggestions":_gemini_window_suggestions(body.video_id,body.start_seconds,body.end_seconds,body.quantity)}
+
+@app.patch("/api/jobs/{job_id}/edit")
+def edit_job(job_id: int, body: JobEditCreate, request: Request):
+    if not request.session.get("user"):
+        raise HTTPException(401,"Faça login.")
+    job=_owned_job(request,job_id)
+    if not job: raise HTTPException(404,"Corte não encontrado.")
+    if job.get("type") != "Short": raise HTTPException(422,"Editor disponível para Shorts.")
+    lines=[re.sub(r"\\s+"," ",str(x)).strip()[:160] for x in body.subtitle_lines if str(x).strip()]
+    subs=list(job.get("subtitles") or [])
+    if lines:
+        if subs:
+            for i,item in enumerate(subs):
+                if i < len(lines): item["text"]=lines[i]
+            subs=subs[:max(len(lines),1)]
+        else:
+            total=max(1.0,float(job.get("end_seconds",0))-float(job.get("start_seconds",0)))
+            step=total/len(lines)
+            base=float(job.get("start_seconds",0))
+            subs=[{"start":base+i*step,"end":base+min(total,(i+1)*step),"text":line} for i,line in enumerate(lines)]
+    elif body.subtitle_lines == []:
+        subs=[]
+    job["subtitles"]=subs; job["subtitles_burned"]=bool(subs)
+    if body.crop_x is not None: job["crop_x"]=body.crop_x
+    if body.layout_mode in {"auto","gameplay","gameplay_creator"}: job["layout_mode"]=body.layout_mode
+    start=float(job.get("start_seconds",0)); end=float(job.get("end_seconds",start+1)); duration=max(1.0,end-start)
+    video_id=str(job.get("source") or "")
+    uploaded = _uploaded_source(video_id) if job.get("source_mode") == "upload" else None
+    cleanup_section = uploaded is None
+    section = uploaded or _download_youtube_section(video_id,start,end,job_id+700000)
+    try:
+        # Upload usa timestamps absolutos; trecho baixado do YouTube começa em 0.
+        if uploaded is not None:
+            render_start = start
+            render_subs = subs
+        else:
+            render_start = 0.0
+            render_subs = _relative_subtitles(subs,start)
+        focus=[] if job.get("layout_mode")=="gameplay" else job.get("focus_sequence",[])
+        _make_clip(section,job_id,render_start,duration,crop_x=job.get("crop_x",0.5),output_format="short",subtitles=render_subs,focus_sequence=focus,creator_crop_x=job.get("creator_crop_x"),creator_box=job.get("creator_box"),layout_mode=job.get("layout_mode","auto"))
+    finally:
+        if cleanup_section:
+            try: section.unlink()
+            except OSError: pass
+    job["preview_url"]=f"/media/clips/clip-{job_id}.mp4?v={int(time.time())}"
+    return job
 
 @app.get("/api/jobs")
 def list_jobs(request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
-    return JOBS
+    owner = _owner_id(request)
+    return [j for j in JOBS if j.get("owner_id") == owner]
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download_job(job_id: int, request: Request):
+    if not request.session.get("user"):
+        raise HTTPException(401, "Faça login.")
+    job = _owned_job(request, job_id)
+    if not job:
+        raise HTTPException(404, "Corte não encontrado.")
+    clip_path = CLIP_DIR / f"clip-{job_id}.mp4"
+    if not clip_path.exists():
+        raise HTTPException(404, "Arquivo do corte não está disponível.")
+    safe_title = re.sub(r"[^A-Za-z0-9_-]+", "-", str(job.get("title") or "corte")).strip("-")[:60] or "corte"
+    return FileResponse(path=str(clip_path), media_type="video/mp4", filename=f"corta-pra-mim-{safe_title}.mp4")
+
+
 
 
 @app.post("/api/jobs")
 def create_job(body: JobCreate, request: Request):
-    if not request.session.get("user"):
-        raise HTTPException(401, "Faça login.")
-    if not request.session.get("youtube_access_token"):
-        raise HTTPException(401, "Conecte o YouTube para usar a captura automática.")
-    if body.min_seconds > body.max_seconds:
-        raise HTTPException(422, "Duração mínima não pode ser maior que a máxima.")
+    if not request.session.get("user"): raise HTTPException(401, "Faça login.")
+    if body.min_seconds > body.max_seconds: raise HTTPException(422, "Duração mínima não pode ser maior que a máxima.")
+    if body.format not in {"short", "horizontal"}: raise HTTPException(422, "Formato automático inválido.")
+    video_id, _ = _resolve_job_video(body)
+    youtube_url, highlights = _ai_highlights(body)
+    source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
+    new_jobs=[]; base_id=int(datetime.now(timezone.utc).timestamp()*1000)
 
-    source_mode = request.session.get(f"source_mode:{body.video_id}", "youtube")
+    # Busca a faixa real de legendas/auto-legendas do YouTube uma única vez.
+    # Isso não baixa a live; é apenas o arquivo VTT de texto.
+    youtube_subtitles = _youtube_auto_subtitles(video_id) if source_mode != "upload" else []
+
+    # Upload manual continua funcionando como fallback. Para YouTube direto, a v10.4
+    # NÃO baixa mais o vídeo/live inteiro: baixa somente cada janela escolhida pela IA.
+    uploaded = None
     if source_mode == "upload":
-        source = _uploaded_source(body.video_id)
-        if not source:
-            raise HTTPException(409, "O arquivo enviado não está mais disponível. Envie novamente ou tente a captura pelo YouTube.")
-    else:
-        source = _download_youtube_video(body.video_id)
-    total = _duration_seconds(source)
-    clip_len = min(body.max_seconds, max(body.min_seconds, int(total / max(body.quantity + 1, 2))))
-    clip_len = max(1, min(clip_len, int(total)))
-    available = max(0.0, total - clip_len)
-    new_jobs = []
-    base_id = int(datetime.now(timezone.utc).timestamp()*1000)
-    for i in range(body.quantity):
-        job_id = base_id + i
-        start = available * ((i + 1) / (body.quantity + 1)) if available else 0
-        _make_clip(source, job_id, start, clip_len)
-        job = {
-            "id": job_id,
-            "source": body.video_id,
-            "type": "Short",
-            "title": f"Corte automático #{i+1}",
-            "duration": f"{clip_len}s",
-            "start_seconds": round(start, 1),
-            "end_seconds": round(start + clip_len, 1),
-            "score": None,
-            "status": "Pronto para aprovação",
-            "preview_url": f"/media/clips/clip-{job_id}.mp4",
-            "settings": body.model_dump(),
-            "source_mode": "youtube_auto",
-            "publication": None,
-        }
-        JOBS.insert(0, job)
-        new_jobs.append(job)
-    return {"created": new_jobs}
+        uploaded = _uploaded_source(video_id)
+        if not uploaded:
+            raise HTTPException(409, "O arquivo enviado não está mais disponível.")
+        total = _duration_seconds(uploaded)
+
+    try:
+        for i,h in enumerate(highlights):
+            original_start=max(0.0,float(h["start"])); original_end=max(original_start+1.0,float(h["end"])); job_id=base_id+i
+
+            if uploaded is not None:
+                start=max(0.0,min(original_start,max(0.0,total-1)))
+                end=max(start+1,min(original_end,total))
+                subtitles=_subtitles_for_interval(youtube_subtitles, start, end) if youtube_subtitles else h.get("subtitles", [])
+                h["subtitles"] = subtitles
+                _make_clip(uploaded,job_id,start,end-start,crop_x=h.get("crop_x") if body.format == "short" else None,output_format=body.format,subtitles=subtitles,focus_sequence=h.get("focus_sequence"),creator_crop_x=h.get("creator_crop_x"),creator_box=h.get("creator_box"),layout_mode="auto")
+            else:
+                # Baixa somente o trecho necessário, limitado a 720p.
+                section_source = _download_youtube_section(video_id, original_start, original_end, job_id)
+                duration = max(1.0, original_end-original_start)
+                absolute_subtitles = _subtitles_for_interval(youtube_subtitles, original_start, original_end) if youtube_subtitles else h.get("subtitles", [])
+                h["subtitles"] = absolute_subtitles
+                subtitles = _relative_subtitles(absolute_subtitles, original_start)
+                _make_clip(section_source,job_id,0.0,duration,crop_x=h.get("crop_x") if body.format == "short" else None,output_format=body.format,subtitles=subtitles,focus_sequence=h.get("focus_sequence"),creator_crop_x=h.get("creator_crop_x"),creator_box=h.get("creator_box"),layout_mode="auto")
+                start, end = original_start, original_end
+                # O arquivo intermediário não é mais necessário depois do Short pronto.
+                try:
+                    section_source.unlink()
+                except OSError:
+                    pass
+
+            elapsed = max(0, round(end-start))
+            duration_label = f"{elapsed//60}min {elapsed%60:02d}s" if elapsed >= 60 else f"{elapsed}s"
+            job={"id":job_id,"owner_id":_owner_id(request),"source":video_id,"source_url":youtube_url,"type":"Video" if body.format=="horizontal" else "Short","title":h["title"],"duration":duration_label,"start_seconds":round(start,1),"end_seconds":round(end,1),"score":h["score"],"ai_reason":h["reason"],"caption":h["caption"],"crop_x":h.get("crop_x",0.5) if body.format=="short" else None,"creator_crop_x":h.get("creator_crop_x") if body.format=="short" else None,"creator_box":h.get("creator_box") if body.format=="short" else None,"layout_mode":"auto","focus_sequence":h.get("focus_sequence",[]) if body.format=="short" else [],"subtitles":h.get("subtitles",[]),"subtitles_burned":bool(h.get("subtitles")),"status":"Pronto para aprovação","preview_url":f"/media/clips/clip-{job_id}.mp4","settings":body.model_dump(),"format":body.format,"source_mode":"ai_youtube_section" if uploaded is None else "upload","publication":None}
+            JOBS.insert(0,job); new_jobs.append(job)
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            raise HTTPException(409, detail={"code":"SOURCE_UPLOAD_REQUIRED","message":"A IA já encontrou os melhores momentos pelo link, mas este servidor não conseguiu obter os trechos do YouTube para renderizar os vídeos.","ai_analyzed":True,"youtube_url":youtube_url,"highlights":highlights})
+        raise
+
+    return {"created":new_jobs,"ai":("openai" if os.getenv("OPENAI_API_KEY") else "gemini"),"youtube_url":youtube_url,"optimized_sections": uploaded is None}
 
 
 @app.post("/api/jobs/{job_id}/approve")
@@ -655,7 +2740,7 @@ def approve_job(job_id: int, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
     for job in JOBS:
-        if job["id"] == job_id:
+        if job["id"] == job_id and job.get("owner_id") == _owner_id(request):
             if not job.get("preview_url"):
                 raise HTTPException(409, "O corte ainda não possui vídeo para aprovação.")
             job["status"] = "Aprovado para publicação"
@@ -668,7 +2753,7 @@ def restore_approval(job_id: int, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
     for job in JOBS:
-        if job["id"] == job_id:
+        if job["id"] == job_id and job.get("owner_id") == _owner_id(request):
             if job.get("publication"):
                 raise HTTPException(409, "Este conteúdo já foi enviado ao YouTube.")
             job["status"] = "Pronto para aprovação"
@@ -681,7 +2766,7 @@ def reject_job(job_id: int, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
     for job in JOBS:
-        if job["id"] == job_id:
+        if job["id"] == job_id and job.get("owner_id") == _owner_id(request):
             job["status"] = "Descartado"
             return job
     raise HTTPException(404, "Conteúdo não encontrado")
@@ -693,7 +2778,10 @@ def list_publications(request: Request):
         raise HTTPException(401, "Faça login.")
     ready = []
     history = []
+    owner = _owner_id(request)
     for job in JOBS:
+        if job.get("owner_id") != owner:
+            continue
         status = job.get("status", "")
         if status == "Aprovado para publicação":
             ready.append(job)
@@ -708,7 +2796,7 @@ def publish_job(job_id: int, body: PublicationCreate, request: Request):
         raise HTTPException(401, "Faça login.")
     if not request.session.get("youtube_access_token"):
         raise HTTPException(401, "Conecte o YouTube antes de publicar.")
-    job = next((j for j in JOBS if j.get("id") == job_id), None)
+    job = _owned_job(request, job_id)
     if not job:
         raise HTTPException(404, "Conteúdo não encontrado.")
     if job.get("status") != "Aprovado para publicação":
@@ -759,6 +2847,15 @@ def publish_job(job_id: int, body: PublicationCreate, request: Request):
 # Em produção o próprio FastAPI serve o frontend. Assim o beta usa um único domínio HTTPS
 # para interface, API e OAuth, sem URLs localhost expostas aos testadores.
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+
+@app.get("/terms", include_in_schema=False)
+def terms_page():
+    return FileResponse(FRONTEND_DIR / "terms.html", media_type="text/html")
+
+@app.get("/privacy", include_in_schema=False)
+def privacy_page():
+    return FileResponse(FRONTEND_DIR / "privacy.html", media_type="text/html")
+
 if FRONTEND_DIR.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
 
