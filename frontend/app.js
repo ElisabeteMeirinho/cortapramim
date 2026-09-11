@@ -1,5 +1,11 @@
 const API=(['127.0.0.1','localhost'].includes(location.hostname)&&location.port==='5500')?'http://127.0.0.1:8000':location.origin;
-let videos=[]; let currentFilter='all'; let currentUser=null; let youtubeConnected=false; let jobsById={};
+
+const PLATFORM_LOGOS={
+  youtube:`<svg class="choice-platform-logo" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="5" fill="#FF0000"/><path d="M10 8.3 16.2 12 10 15.7Z" fill="#fff"/></svg>`,
+  instagram:`<svg class="choice-platform-logo" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igChoice" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FFD600"/><stop offset=".35" stop-color="#FF7A00"/><stop offset=".65" stop-color="#FF0169"/><stop offset="1" stop-color="#D300C5"/></linearGradient></defs><rect x="2" y="2" width="20" height="20" rx="6" fill="url(#igChoice)"/><rect x="6.3" y="6.3" width="11.4" height="11.4" rx="3.5" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="16.3" cy="7.8" r="1.1" fill="#fff"/></svg>`,
+  tiktok:`<svg class="choice-platform-logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#000"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#25F4EE" transform="translate(-.5,.3)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#FE2C55" transform="translate(.5,-.2)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#fff"/></svg>`
+};
+let videos=[]; let currentFilter='all'; let currentUser=null; let youtubeConnected=false; let socialStatus={instagram:{connected:false},tiktok:{connected:false}}; let jobsById={};
 const $=s=>document.querySelector(s); const $$=s=>document.querySelectorAll(s);
 const titles={dashboard:'O que vamos cortar hoje?',videos:'Seus vídeos. A IA escolhe os momentos.',studio:'Diz como quer. A IA corta.',approvals:'Só falta o seu OK.',schedule:'Publicar também pode ser automático.',settings:'Ensine seu estilo à IA.'};
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2800)}
@@ -9,6 +15,8 @@ $$('[data-view]').forEach(el=>el.addEventListener('click',()=>showView(el.datase
 async function api(path,opts={}){const r=await fetch(API+path,{credentials:'include',headers:{'Content-Type':'application/json',...(opts.headers||{})},...opts});if(!r.ok){const raw=await r.text();let data=null;try{data=JSON.parse(raw)}catch{}const detail=data?.detail;const payload=(detail&&typeof detail==='object')?detail:null;const message=payload?.message||(typeof detail==='string'?detail:raw)||'Erro na API';const err=new Error(message);err.status=r.status;err.code=payload?.code||null;err.detail=payload||detail;throw err}return r.json()}
 function connect(){location.href=API+'/auth/youtube'}
 ['#connectTop','#connectSide','#connectCard'].forEach(id=>$(id)?.addEventListener('click',connect));
+window.connectInstagram=()=>location.href=API+'/auth/instagram';
+window.connectTikTok=()=>location.href=API+'/auth/tiktok';
 
 function renderUser(user){
   currentUser=user;
@@ -44,13 +52,29 @@ async function init(){
     }else{
       $('#videoGrid').innerHTML='<div class="empty panel">Conecte o YouTube para sincronizar automaticamente seus vídeos e lives.</div>';
     }
+    await loadSocialStatus();
     await loadJobs();
   }catch(e){console.error(e)}
   const qs=new URLSearchParams(location.search);
-  if(qs.get('connected')){history.replaceState({},'',location.pathname);toast('YouTube conectado ✂')}
+  if(qs.get('connected')){const who=qs.get('connected');history.replaceState({},'',location.pathname);toast(who==='instagram'?'Instagram conectado ✓':who==='tiktok'?'TikTok conectado ✓':'YouTube conectado ✂');loadSocialStatus()}
   if(qs.get('login')){history.replaceState({},'',location.pathname);toast('Login realizado com sua Conta Google ✓')}
 }
 
+async function loadSocialStatus(){
+  try{socialStatus=await api('/api/social/status');
+    const ig=!!socialStatus.instagram?.connected,tt=!!socialStatus.tiktok?.connected;
+    const igCard=document.querySelector('.connection-card.instagram'),ttCard=document.querySelector('.connection-card.tiktok');
+    igCard?.classList.toggle('connected',ig);ttCard?.classList.toggle('connected',tt);
+    const igStatus=$('#dashboardInstagramStatus'),ttStatus=$('#dashboardTikTokStatus');
+    if(igStatus)igStatus.textContent=ig?'✓ Conectado':'Não conectado';if(ttStatus)ttStatus.textContent=tt?'✓ Conectado':'Não conectado';
+    const igBtn=$('#dashboardInstagramBtn'),ttBtn=$('#dashboardTikTokBtn');
+    if(igBtn){igBtn.disabled=false;igBtn.textContent=ig?'✓ Instagram conectado':'+ Conectar Instagram';igBtn.onclick=ig?null:connectInstagram}
+    if(ttBtn){ttBtn.disabled=false;ttBtn.textContent=tt?'✓ TikTok conectado':'+ Conectar TikTok';ttBtn.onclick=tt?null:connectTikTok}
+    const di=$('#distributionInstagram'),dt=$('#distributionTikTok');
+    if(di){di.textContent=ig?'● Conectado':'○ Não conectado';di.className=ig?'online':'offline'}
+    if(dt){dt.textContent=tt?'● Conectado':'○ Não conectado';dt.className=tt?'online':'offline'}
+  }catch(e){console.error(e)}
+}
 async function loadChannel(){try{const c=await api('/api/channel');if($('#channelName'))$('#channelName').textContent=c.title;if($('#channelState'))$('#channelState').innerHTML=`<div class="yt-circle">▶</div><p><b>${c.subscriberCount}</b> inscritos · ${c.videoCount} vídeos<br>${c.viewCount} visualizações</p><button class="ghost" onclick="showView('videos')">Abrir biblioteca</button>`;if($('#dashboardYoutubeAccount'))$('#dashboardYoutubeAccount').textContent=`${c.title} · ${c.subscriberCount} inscritos`;if($('#dashboardYoutubeBtn')){$('#dashboardYoutubeBtn').textContent='Abrir biblioteca';$('#dashboardYoutubeBtn').onclick=()=>showView('videos')}}catch(e){console.error(e)}}
 async function loadVideos(){try{videos=await api('/api/videos');renderVideos();const sel=$('#sourceVideo');sel.innerHTML='<option value="">Selecione um vídeo sincronizado</option>'+videos.map(v=>`<option value="${v.id}">${escapeHtml(v.title)}</option>`).join('')}catch(e){$('#videoGrid').innerHTML='<div class="empty panel">Não consegui carregar os vídeos. Confira a conexão com o YouTube.</div>'}}
 function renderVideos(){const list=currentFilter==='all'?videos:videos.filter(v=>v.kind===currentFilter);$('#videoGrid').innerHTML=list.length?list.map(v=>`<article class="video-card"><div class="thumb" style="background-image:url('${v.thumbnail||''}')"><span class="kind">${v.kind==='live'?'● LIVE':'▶ VÍDEO'}</span><span class="duration">${v.duration||'—'}</span></div><div class="video-info"><h3>${escapeHtml(v.title)}</h3><div class="video-meta"><span>${formatDate(v.publishedAt)}</span><span>${v.views||''}</span></div><button class="primary" onclick="useVideo('${v.id}')">✦ Criar cortes</button></div></article>`).join(''):'<div class="empty panel">Nada por aqui.</div>'}
@@ -213,7 +237,7 @@ $('#jobForm')?.addEventListener('submit',async e=>{
     if(btn){btn.disabled=false;btn.textContent='✦ Analisar e criar cortes'}
   }
 });
-function approvalDefaultTitle(job){const t=String(job?.title||'').trim();return t|| (job.source_mode==='guided'?'Meu Short #Shorts':'Novo Short #Shorts')}
+function approvalDefaultTitle(job){const t=String(job?.title||'').trim();if(t&&!/^Novo Short(?: #Shorts)?$/i.test(t))return t;const reason=String(job?.ai_reason||'').trim().replace(/[.!?].*$/,'').slice(0,72);return reason||'Momento em destaque'}
 function approvalDefaultDescription(job){const c=String(job?.caption||'').trim();return c?`${c}\n\n#Shorts`:'Corte criado com Corta Pra Mim.\n\n#Shorts'}
 function approvalCard(job){
   const isShort=job.type==='Short';
@@ -238,12 +262,12 @@ function approvalCard(job){
         <div class="publish-drawer-head"><div><h4 class="publish-drawer-title">Publicar corte</h4><p>Escolha onde este conteúdo deve sair.</p></div><button class="ghost" type="button" onclick="closePublishDrawer(${job.id})">×</button></div>
         <div class="platform-picker">
           <label class="platform-choice"><input type="checkbox" class="platform-youtube" checked><span><b>▶ ${youtubeLabel}</b><small>Conectado e funcional</small></span></label>
-          <label class="platform-choice ${isShort?'':'disabled'}"><input type="checkbox" ${isShort?'':'disabled'} class="platform-youtube-alt"><span><b>▶ ${isShort?'YouTube Video':'YouTube Shorts'}</b><small>${isShort?'Outro formato':'Formato vertical'}</small></span></label>
-          <label class="platform-choice disabled"><input type="checkbox" disabled><span><b>◎ Instagram Reels</b><small>Conexão em breve</small></span></label>
-          <label class="platform-choice disabled"><input type="checkbox" disabled><span><b>▣ Instagram Post</b><small>Conexão em breve</small></span></label>
-          <label class="platform-choice disabled"><input type="checkbox" disabled><span><b>♪ TikTok</b><small>Conexão em breve</small></span></label>
+          <label class="platform-choice ${isShort?'':'disabled'}"><input type="checkbox" ${isShort?'':'disabled'} class="platform-youtube-alt"><span><b class="platform-choice-name">${PLATFORM_LOGOS.youtube}${isShort?'YouTube Video':'YouTube Shorts'}</b><small>${isShort?'Outro formato':'Formato vertical'}</small></span></label>
+          <label class="platform-choice"><input type="checkbox" class="platform-instagram" ${socialStatus.instagram?.connected?'':'disabled'}><span><b class="platform-choice-name">${PLATFORM_LOGOS.instagram}Instagram Reels</b><small>${socialStatus.instagram?.connected?'Conectado':'Conecte no Dashboard'}</small></span></label>
+          <label class="platform-choice disabled"><input type="checkbox" disabled><span><b class="platform-choice-name">${PLATFORM_LOGOS.instagram}Instagram Post</b><small>Foto/carrossel em próxima etapa</small></span></label>
+          <label class="platform-choice"><input type="checkbox" class="platform-tiktok" ${socialStatus.tiktok?.connected?'':'disabled'}><span><b class="platform-choice-name">${PLATFORM_LOGOS.tiktok}TikTok</b><small>${socialStatus.tiktok?.connected?'Conectado':'Conecte no Dashboard'}</small></span></label>
         </div>
-        <p class="future-note">Nesta versão, somente o YouTube publica de verdade. Instagram e TikTok já aparecem no fluxo sem alterar o que está funcionando.</p>
+        <p class="future-note">YouTube, Instagram Reels e TikTok usam as APIs oficiais. Na beta não auditada, o TikTok pode limitar posts a privado.</p>
         <div class="approval-schedule multi" hidden>
           <div class="approval-schedule-fields">
             <label>Data da publicação<input class="approval-date" type="hidden"><button class="calendar-trigger" type="button" onclick="toggleApprovalCalendar(${job.id})">📅 <span class="calendar-trigger-text">Escolher data</span></button><div class="approval-calendar" hidden><div class="calendar-head"><button type="button" onclick="shiftApprovalMonth(${job.id},-1)">‹</button><b class="calendar-month"></b><button type="button" onclick="shiftApprovalMonth(${job.id},1)">›</button></div><div class="calendar-week"><span>D</span><span>S</span><span>T</span><span>Q</span><span>Q</span><span>S</span><span>S</span></div><div class="calendar-days"></div></div></label>
@@ -255,7 +279,7 @@ function approvalCard(job){
       ${isShort?`<div class="short-editor" hidden style="margin-top:14px;padding:14px;border:1px solid rgba(170,220,110,.22);border-radius:12px;background:rgba(5,10,5,.35)">
         <b>Editar corte</b><p class="ai-reason">Revise as legendas por trecho, confira a prévia e ajuste o enquadramento. O vídeo só será renderizado novamente quando você confirmar.</p>
         <div class="caption-editor-head"><span>Legendas</span><small>Edite o texto sem alterar os tempos</small></div><div class="caption-segments"></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px"><label>Layout<select class="short-layout"><option value="auto">Auto: gameplay + reação</option><option value="gameplay">Somente gameplay</option><option value="gameplay_creator">Gameplay + youtuber fixo</option></select></label><label>Foco do gameplay<input class="short-crop" type="range" min="0" max="100" value="50"></label></div>
+        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px"><label>Layout<select class="short-layout"><option value="auto">Auto: gameplay + reação</option><option value="gameplay">Somente gameplay</option><option value="gameplay_creator">Gameplay + youtuber fixo</option></select></label><label>Foco do gameplay<input class="short-crop" type="range" min="0" max="100" value="50"></label><label>Estilo da legenda<select class="caption-preset"><option value="clean">Clean</option><option value="creator">Creator</option><option value="gaming">Gaming</option><option value="impact">Impacto</option></select></label><label>Safe zone<select class="safe-zone"><option value="all">YouTube + Reels + TikTok</option><option value="youtube">YouTube Shorts</option><option value="instagram">Instagram Reels</option><option value="tiktok">TikTok</option></select></label></div>
         <div style="display:flex;gap:8px;margin-top:10px"><button class="primary" type="button" onclick="saveShortEdit(${job.id})">↻ Renderizar alterações</button><button class="ghost" type="button" onclick="toggleShortEditor(${job.id})">Cancelar</button></div>
       </div>`:''}
       <div class="approval-status" hidden></div>
@@ -264,16 +288,16 @@ function approvalCard(job){
 }
 function openPublishDrawer(id,scheduled){const card=document.querySelector(`[data-approval-job="${id}"]`),box=card?.querySelector('.publish-drawer');if(!box)return;box.hidden=false;box.dataset.scheduled=scheduled?'1':'0';box.querySelector('.publish-drawer-title').textContent=scheduled?'Agendar publicação':'Publicar corte';const sched=box.querySelector('.approval-schedule');if(sched)sched.hidden=!scheduled;const confirm=box.querySelector('.publish-confirm');if(confirm)confirm.textContent=scheduled?'🕒 Agendar':'▶ Publicar agora';if(scheduled){initApprovalCalendar(id);openApprovalCalendar(id)}}
 function closePublishDrawer(id){const box=document.querySelector(`[data-approval-job="${id}"] .publish-drawer`);if(box)box.hidden=true}
-function confirmPlatformPublish(id){const card=document.querySelector(`[data-approval-job="${id}"]`),box=card?.querySelector('.publish-drawer');if(!box)return;const yt=box.querySelector('.platform-youtube');if(!yt?.checked){toast('Selecione o YouTube para publicar nesta versão');return}approveThenPublish(id,box.dataset.scheduled==='1')}
+function confirmPlatformPublish(id){const card=document.querySelector(`[data-approval-job="${id}"]`),box=card?.querySelector('.publish-drawer');if(!box)return;const platforms=[];if(box.querySelector('.platform-youtube')?.checked)platforms.push('youtube');if(box.querySelector('.platform-instagram')?.checked)platforms.push('instagram');if(box.querySelector('.platform-tiktok')?.checked)platforms.push('tiktok');if(!platforms.length){toast('Selecione ao menos uma plataforma');return}publishSelectedPlatforms(id,platforms,box.dataset.scheduled==='1')}
 function downloadCut(id){const a=document.createElement('a');a.href=`${API}/api/jobs/${id}/download`;a.rel='noopener';document.body.appendChild(a);a.click();a.remove();toast('Download iniciado ⬇')}
 function toggleShortEditor(id){
   const card=document.querySelector(`[data-approval-job="${id}"]`), box=card?.querySelector('.short-editor');if(!box)return;
-  const opening=box.hidden;box.hidden=!box.hidden;if(opening){const job=jobsById[String(id)]||{};const seg=box.querySelector('.caption-segments');const subs=job.subtitles||[];seg.innerHTML=subs.length?subs.map((x,i)=>`<div class="caption-segment"><div class="caption-time">${fmtTime(Math.max(0,(+x.start||0)-(+job.start_seconds||0)))} – ${fmtTime(Math.max(0,(+x.end||0)-(+job.start_seconds||0)))}</div><textarea class="caption-line" data-index="${i}" rows="2">${escapeHtml(x.text||'')}</textarea></div>`).join(''):'<div class="caption-empty">Nenhuma legenda automática encontrada para este trecho.</div>';box.querySelector('.short-layout').value=job.layout_mode||'auto';box.querySelector('.short-crop').value=Math.round((job.crop_x??0.5)*100);}
+  const opening=box.hidden;box.hidden=!box.hidden;if(opening){const job=jobsById[String(id)]||{};const seg=box.querySelector('.caption-segments');const subs=job.subtitles||[];seg.innerHTML=subs.length?subs.map((x,i)=>`<div class="caption-segment"><div class="caption-time">${fmtTime(Math.max(0,(+x.start||0)-(+job.start_seconds||0)))} – ${fmtTime(Math.max(0,(+x.end||0)-(+job.start_seconds||0)))}</div><textarea class="caption-line" data-index="${i}" rows="2">${escapeHtml(x.text||'')}</textarea></div>`).join(''):'<div class="caption-empty">Nenhuma legenda automática encontrada para este trecho.</div>';box.querySelector('.short-layout').value=job.layout_mode||'auto';box.querySelector('.short-crop').value=Math.round((job.crop_x??0.5)*100);box.querySelector('.caption-preset').value=job.caption_preset||'clean';box.querySelector('.safe-zone').value=job.safe_zone||'all';}
 }
 async function saveShortEdit(id){
   const card=document.querySelector(`[data-approval-job="${id}"]`), box=card?.querySelector('.short-editor');if(!box)return;
   const btn=box.querySelector('.primary');btn.disabled=true;btn.textContent='⏳ Renderizando…';
-  try{const lines=[...box.querySelectorAll('.caption-line')].map(x=>x.value.trim());await api(`/api/jobs/${id}/edit`,{method:'PATCH',body:JSON.stringify({subtitle_lines:lines,layout_mode:box.querySelector('.short-layout').value,crop_x:+box.querySelector('.short-crop').value/100})});toast('Short atualizado ✂');await loadJobs();}
+  try{const lines=[...box.querySelectorAll('.caption-line')].map(x=>x.value.trim());await api(`/api/jobs/${id}/edit`,{method:'PATCH',body:JSON.stringify({subtitle_lines:lines,layout_mode:box.querySelector('.short-layout').value,crop_x:+box.querySelector('.short-crop').value/100,caption_preset:box.querySelector('.caption-preset').value,safe_zone:box.querySelector('.safe-zone').value})});toast('Short atualizado ✂');await loadJobs();}
   catch(e){console.error(e);toast(e?.message||'Não consegui atualizar o Short')}finally{btn.disabled=false;btn.textContent='↻ Renderizar alterações'}
 }
 async function loadJobs(){
@@ -306,6 +330,11 @@ window.shiftApprovalMonth=(id,delta)=>{const card=document.querySelector(`[data-
 window.pickApprovalDate=(id,date)=>{const card=document.querySelector(`[data-approval-job="${id}"]`);if(!card)return;card.querySelector('.approval-date').value=date;const [y,m,d]=date.split('-');card.querySelector('.calendar-trigger-text').textContent=`${d}/${m}/${y}`;card.querySelector('.approval-calendar').hidden=true;renderApprovalCalendar(id)};
 function renderApprovalCalendar(id){const card=document.querySelector(`[data-approval-job="${id}"]`);const cal=card?.querySelector('.approval-calendar');if(!cal)return;const year=+cal.dataset.year,month=+cal.dataset.month;const names=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];cal.querySelector('.calendar-month').textContent=`${names[month]} ${year}`;const first=new Date(year,month,1).getDay(),days=new Date(year,month+1,0).getDate(),today=new Date();today.setHours(0,0,0,0);const selected=card.querySelector('.approval-date').value;let html='';for(let i=0;i<first;i++)html+='<span class="calendar-empty"></span>';for(let day=1;day<=days;day++){const d=new Date(year,month,day);const value=ymd(d),disabled=d<today,sel=value===selected;html+=`<button type="button" class="calendar-day${sel?' selected':''}${disabled?' disabled':''}" ${disabled?'disabled':''} onclick="pickApprovalDate(${id},'${value}')">${day}</button>`}cal.querySelector('.calendar-days').innerHTML=html}
 
+async function publishSelectedPlatforms(id,platforms,scheduled){
+  const payload=approvalPayload(id,scheduled);if(!payload)return;if(scheduled&&platforms.some(x=>x!=='youtube')){toast('Agendamento beta: somente YouTube. Reels e TikTok publicam imediatamente.');return}
+  const card=setApprovalBusy(id,scheduled?'Aprovando e agendando…':'Publicando nas plataformas…');
+  try{await api(`/api/jobs/${id}/approve`,{method:'POST'});const out=await api(`/api/publications/${id}/multi-publish`,{method:'POST',body:JSON.stringify({...payload,platforms,tiktok_privacy:'SELF_ONLY'})});const ok=Object.entries(out.results||{}).filter(([,v])=>v.ok).map(([k])=>k);const fail=Object.entries(out.results||{}).filter(([,v])=>!v.ok);if(ok.length)toast(`Publicado: ${ok.join(', ')} ✓`);if(fail.length){const msg=fail.map(([k,v])=>`${k}: ${v.error}`).join(' · ');if(card){const st=card.querySelector('.approval-status');st.hidden=false;st.classList.add('error');st.textContent=msg}if(!ok.length)await restoreApproval(id)}await loadJobs();await loadPublications()}catch(e){console.error(e);await restoreApproval(id);toast(e?.message||'Não consegui publicar')}
+}
 async function approveThenPublish(id,scheduled){const payload=approvalPayload(id,scheduled);if(!payload)return;const card=setApprovalBusy(id,scheduled?'Aprovando e agendando no YouTube…':'Aprovando e publicando no YouTube…');try{await api(`/api/jobs/${id}/approve`,{method:'POST'});await api(`/api/publications/${id}/publish`,{method:'POST',body:JSON.stringify(payload)});toast(scheduled?'Aprovado e agendado ✓':'Aprovado e publicado ✓');await loadJobs();await loadPublications()}catch(e){console.error(e);await restoreApproval(id);if(card){const s=card.querySelector('.approval-status');s.classList.add('error');s.textContent=`Não consegui concluir: ${String(e.message||'erro').slice(0,200)}`}toast('Não consegui concluir a publicação');await loadJobs()}}
 window.approveAndPublish=id=>approveThenPublish(id,false);
 window.confirmApproveSchedule=id=>approveThenPublish(id,true);

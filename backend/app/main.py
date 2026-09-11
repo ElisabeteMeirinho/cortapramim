@@ -24,7 +24,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-app = FastAPI(title="Corta Pra Mim API", version="0.17.0-beta")
+app = FastAPI(title="Corta Pra Mim API", version="0.18.2-beta")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
 PRODUCTION = os.getenv("RENDER", "false").lower() == "true" or os.getenv("APP_ENV", "").lower() == "production"
@@ -96,6 +96,8 @@ class JobEditCreate(BaseModel):
     subtitle_lines: list[str] = Field(default_factory=list)
     layout_mode: str = "auto"
     crop_x: float | None = Field(default=None, ge=0, le=1)
+    caption_preset: str = "clean"
+    safe_zone: str = "all"
 
 class JobCreate(BaseModel):
     video_id: str = ""
@@ -121,6 +123,10 @@ class PublicationCreate(BaseModel):
     privacy_status: str = "public"
     publish_at: str | None = None
     made_for_kids: bool = False
+
+class MultiPublicationCreate(PublicationCreate):
+    platforms: list[str] = Field(default_factory=lambda: ["youtube"])
+    tiktok_privacy: str = "SELF_ONLY"
 
 
 def _owner_id(request: Request) -> str:
@@ -180,7 +186,7 @@ def _fetch_google_user(access_token: str):
 
 @app.get("/api/health")
 def health():
-    return {"name":"Corta Pra Mim API","status":"ok","version":"0.9.0-beta","environment":"render" if RENDER_URL else "local"}
+    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.2-beta","environment":"render" if RENDER_URL else "local"}
 
 
 @app.get("/api/status")
@@ -344,6 +350,202 @@ def _youtube_upload(request: Request, clip_path: Path, metadata: dict) -> dict:
         raise HTTPException(uploaded.status_code, f"Falha ao enviar o vídeo ao YouTube: {uploaded.text[:1000]}")
     return uploaded.json()
 
+
+
+# --- TikTok + Instagram -----------------------------------------------------
+def _oauth_callback(base_env: str, path: str) -> str:
+    configured = os.getenv(base_env, "").strip()
+    if configured:
+        return configured
+    if RENDER_URL:
+        return f"{RENDER_URL}{path}"
+    return f"http://127.0.0.1:8000{path}"
+
+def _require_social_config(prefix: str) -> tuple[str, str]:
+    client_id = os.getenv(f"{prefix}_CLIENT_KEY") or os.getenv(f"{prefix}_CLIENT_ID") or os.getenv(f"{prefix}_APP_ID")
+    secret = os.getenv(f"{prefix}_CLIENT_SECRET") or os.getenv(f"{prefix}_APP_SECRET")
+    if not client_id or not secret:
+        raise HTTPException(503, f"Configure as credenciais de {prefix.title()} no .env/Render.")
+    return client_id, secret
+
+def _social_status(request: Request) -> dict:
+    return {
+        "tiktok": {"connected": bool(request.session.get("tiktok_access_token")), "username": request.session.get("tiktok_username")},
+        "instagram": {"connected": bool(request.session.get("instagram_access_token")), "username": request.session.get("instagram_username")},
+    }
+
+@app.get("/api/social/health")
+def social_health():
+    """Diagnóstico seguro para confirmar que a versão com OAuth social está publicada.
+    Nunca retorna secrets/tokens.
+    """
+    instagram_id = os.getenv("INSTAGRAM_CLIENT_ID") or os.getenv("INSTAGRAM_APP_ID")
+    instagram_secret = os.getenv("INSTAGRAM_CLIENT_SECRET") or os.getenv("INSTAGRAM_APP_SECRET")
+    tiktok_key = os.getenv("TIKTOK_CLIENT_KEY") or os.getenv("TIKTOK_CLIENT_ID")
+    tiktok_secret = os.getenv("TIKTOK_CLIENT_SECRET")
+    return {
+        "version": "0.18.2-beta",
+        "instagram": {
+            "configured": bool(instagram_id and instagram_secret),
+            "redirect_uri": _oauth_callback("INSTAGRAM_REDIRECT_URI", "/auth/instagram/callback"),
+            "routes": ["/auth/instagram", "/auth/instagram/callback"],
+        },
+        "tiktok": {
+            "configured": bool(tiktok_key and tiktok_secret),
+            "redirect_uri": _oauth_callback("TIKTOK_REDIRECT_URI", "/auth/tiktok/callback"),
+            "routes": ["/auth/tiktok", "/auth/tiktok/callback"],
+        },
+    }
+
+@app.get("/api/social/status")
+def social_status(request: Request):
+    if not request.session.get("user"):
+        raise HTTPException(401, "Faça login.")
+    return _social_status(request)
+
+@app.get("/auth/tiktok")
+@app.get("/auth/tiktok/", include_in_schema=False)
+def tiktok_login(request: Request):
+    if not request.session.get("user"):
+        return RedirectResponse("/auth/google")
+    client_key, _ = _require_social_config("TIKTOK")
+    redirect_uri = _oauth_callback("TIKTOK_REDIRECT_URI", "/auth/tiktok/callback")
+    state = secrets.token_urlsafe(24)
+    request.session["tiktok_oauth_state"] = state
+    params = {"client_key": client_key, "scope": "user.info.basic,video.publish,video.upload", "response_type": "code", "redirect_uri": redirect_uri, "state": state}
+    return RedirectResponse(requests.Request("GET", "https://www.tiktok.com/v2/auth/authorize/", params=params).prepare().url)
+
+@app.get("/auth/tiktok/callback")
+@app.get("/auth/tiktok/callback/", include_in_schema=False)
+def tiktok_callback(request: Request, code: str = "", state: str = ""):
+    if not code or not state or state != request.session.pop("tiktok_oauth_state", None):
+        raise HTTPException(400, "Retorno OAuth do TikTok inválido.")
+    client_key, secret = _require_social_config("TIKTOK")
+    redirect_uri = _oauth_callback("TIKTOK_REDIRECT_URI", "/auth/tiktok/callback")
+    r = requests.post("https://open.tiktokapis.com/v2/oauth/token/", data={"client_key":client_key,"client_secret":secret,"code":code,"grant_type":"authorization_code","redirect_uri":redirect_uri}, timeout=30)
+    data = r.json() if r.content else {}
+    if not r.ok or not data.get("access_token"):
+        raise HTTPException(502, f"TikTok não concluiu a conexão: {str(data)[:500]}")
+    request.session["tiktok_access_token"] = data["access_token"]
+    request.session["tiktok_refresh_token"] = data.get("refresh_token")
+    request.session["tiktok_open_id"] = data.get("open_id")
+    try:
+        me=requests.get("https://open.tiktokapis.com/v2/user/info/",params={"fields":"open_id,display_name,username,avatar_url"},headers={"Authorization":f"Bearer {data['access_token']}"},timeout=20).json().get("data",{}).get("user",{})
+        request.session["tiktok_username"] = me.get("username") or me.get("display_name")
+    except Exception: pass
+    return RedirectResponse(f"{FRONTEND_URL}/index.html?connected=tiktok")
+
+@app.post("/auth/tiktok/disconnect")
+def tiktok_disconnect(request: Request):
+    for k in ("tiktok_access_token","tiktok_refresh_token","tiktok_open_id","tiktok_username"):
+        request.session.pop(k,None)
+    return {"ok":True}
+
+@app.get("/api/tiktok/creator-info")
+def tiktok_creator_info(request: Request):
+    token=request.session.get("tiktok_access_token")
+    if not token: raise HTTPException(401,"Conecte o TikTok.")
+    r=requests.post("https://open.tiktokapis.com/v2/post/publish/creator_info/query/",headers={"Authorization":f"Bearer {token}","Content-Type":"application/json; charset=UTF-8"},json={},timeout=30)
+    data=r.json() if r.content else {}
+    if not r.ok or data.get("error",{}).get("code") not in (None,"ok"):
+        raise HTTPException(502,f"TikTok recusou creator_info: {str(data)[:600]}")
+    return data.get("data",{})
+
+@app.get("/auth/instagram")
+@app.get("/auth/instagram/", include_in_schema=False)
+def instagram_login(request: Request):
+    if not request.session.get("user"):
+        return RedirectResponse("/auth/google")
+    app_id, _ = _require_social_config("INSTAGRAM")
+    redirect_uri=_oauth_callback("INSTAGRAM_REDIRECT_URI","/auth/instagram/callback")
+    state=secrets.token_urlsafe(24); request.session["instagram_oauth_state"]=state
+    params={"force_reauth":"true","client_id":app_id,"redirect_uri":redirect_uri,"response_type":"code","scope":"instagram_business_basic,instagram_business_content_publish","state":state}
+    return RedirectResponse(requests.Request("GET","https://www.instagram.com/oauth/authorize",params=params).prepare().url)
+
+@app.get("/auth/instagram/callback")
+@app.get("/auth/instagram/callback/", include_in_schema=False)
+def instagram_callback(request: Request, code: str = "", state: str = ""):
+    if not code or not state or state != request.session.pop("instagram_oauth_state",None):
+        raise HTTPException(400,"Retorno OAuth do Instagram inválido.")
+    app_id, secret=_require_social_config("INSTAGRAM")
+    redirect_uri=_oauth_callback("INSTAGRAM_REDIRECT_URI","/auth/instagram/callback")
+    r=requests.post("https://api.instagram.com/oauth/access_token",data={"client_id":app_id,"client_secret":secret,"grant_type":"authorization_code","redirect_uri":redirect_uri,"code":code},timeout=30)
+    data=r.json() if r.content else {}
+    if not r.ok or not data.get("access_token"):
+        raise HTTPException(502,f"Instagram não concluiu a conexão: {str(data)[:500]}")
+    token=data["access_token"]
+    # Troca pelo token de longa duração quando disponível.
+    lr=requests.get("https://graph.instagram.com/access_token",params={"grant_type":"ig_exchange_token","client_secret":secret,"access_token":token},timeout=30)
+    if lr.ok and lr.json().get("access_token"): token=lr.json()["access_token"]
+    request.session["instagram_access_token"]=token
+    request.session["instagram_user_id"]=str(data.get("user_id") or "")
+    try:
+        me=requests.get("https://graph.instagram.com/me",params={"fields":"user_id,username,account_type","access_token":token},timeout=20).json()
+        request.session["instagram_user_id"]=str(me.get("user_id") or me.get("id") or request.session.get("instagram_user_id") or "")
+        request.session["instagram_username"]=me.get("username")
+    except Exception: pass
+    return RedirectResponse(f"{FRONTEND_URL}/index.html?connected=instagram")
+
+@app.post("/auth/instagram/disconnect")
+def instagram_disconnect(request: Request):
+    for k in ("instagram_access_token","instagram_user_id","instagram_username"):
+        request.session.pop(k,None)
+    return {"ok":True}
+
+def _tiktok_publish(request: Request, clip_path: Path, caption: str, privacy: str="SELF_ONLY") -> dict:
+    token=request.session.get("tiktok_access_token")
+    if not token: raise HTTPException(401,"Conecte o TikTok antes de publicar.")
+    creator=requests.post("https://open.tiktokapis.com/v2/post/publish/creator_info/query/",headers={"Authorization":f"Bearer {token}","Content-Type":"application/json; charset=UTF-8"},json={},timeout=30).json()
+    options=creator.get("data",{}).get("privacy_level_options") or ["SELF_ONLY"]
+    if privacy not in options: privacy="SELF_ONLY" if "SELF_ONLY" in options else options[0]
+    size=clip_path.stat().st_size; chunk=10*1024*1024
+    if size <= 64*1024*1024: chunk=size; count=1
+    else: count=math.ceil(size/chunk)
+    payload={"post_info":{"title":caption[:2200],"privacy_level":privacy,"disable_duet":False,"disable_comment":False,"disable_stitch":False},"source_info":{"source":"FILE_UPLOAD","video_size":size,"chunk_size":chunk,"total_chunk_count":count}}
+    r=requests.post("https://open.tiktokapis.com/v2/post/publish/video/init/",headers={"Authorization":f"Bearer {token}","Content-Type":"application/json; charset=UTF-8"},json=payload,timeout=40)
+    data=r.json() if r.content else {}; err=data.get("error",{})
+    if not r.ok or err.get("code") not in (None,"ok"): raise HTTPException(502,f"TikTok recusou a publicação: {str(data)[:700]}")
+    upload_url=data.get("data",{}).get("upload_url"); publish_id=data.get("data",{}).get("publish_id")
+    if not upload_url: raise HTTPException(502,"TikTok não retornou URL de upload.")
+    with clip_path.open("rb") as f:
+        start=0
+        while start<size:
+            blob=f.read(min(chunk,size-start)); end=start+len(blob)-1
+            up=requests.put(upload_url,data=blob,headers={"Content-Type":"video/mp4","Content-Length":str(len(blob)),"Content-Range":f"bytes {start}-{end}/{size}"},timeout=180)
+            if not up.ok: raise HTTPException(502,f"Falha no upload ao TikTok: {up.text[:500]}")
+            start=end+1
+    return {"publish_id":publish_id,"privacy_level":privacy,"status":"PROCESSING"}
+
+def _instagram_publish(request: Request, job: dict, caption: str) -> dict:
+    token=request.session.get("instagram_access_token"); uid=request.session.get("instagram_user_id")
+    if not token or not uid: raise HTTPException(401,"Conecte o Instagram antes de publicar.")
+    if not RENDER_URL: raise HTTPException(409,"Para publicar no Instagram, teste pelo Render: a Meta precisa buscar o MP4 por uma URL HTTPS pública.")
+    video_url=f"{RENDER_URL}/media/clips/clip-{job['id']}.mp4"
+    r=requests.post(f"https://graph.instagram.com/{uid}/media",data={"media_type":"REELS","video_url":video_url,"caption":caption[:2200],"share_to_feed":"true","access_token":token},timeout=40)
+    data=r.json() if r.content else {}
+    if not r.ok or not data.get("id"): raise HTTPException(502,f"Instagram recusou o Reel: {str(data)[:700]}")
+    creation_id=data["id"]
+    # A Meta processa o vídeo de forma assíncrona. Aguarda um período curto antes do media_publish.
+    status="IN_PROGRESS"
+    for _ in range(12):
+        time.sleep(2)
+        st=requests.get(f"https://graph.instagram.com/{creation_id}",params={"fields":"status_code,status","access_token":token},timeout=20)
+        sd=st.json() if st.content else {}; status=sd.get("status_code") or status
+        if status=="FINISHED": break
+        if status in {"ERROR","EXPIRED"}: raise HTTPException(502,f"Instagram não processou o Reel: {str(sd)[:500]}")
+    if status!="FINISHED": raise HTTPException(504,"Instagram ainda está processando o Reel. Tente publicar novamente em instantes.")
+    pub=requests.post(f"https://graph.instagram.com/{uid}/media_publish",data={"creation_id":creation_id,"access_token":token},timeout=40)
+    pd=pub.json() if pub.content else {}
+    if not pub.ok or not pd.get("id"): raise HTTPException(502,f"Instagram não concluiu a publicação: {str(pd)[:700]}")
+    return {"media_id":pd["id"],"status":"PUBLISHED","video_url":video_url}
+
+@app.post("/api/meta/deauthorize")
+def meta_deauthorize():
+    return {"url": f"{FRONTEND_URL}/data-deletion", "confirmation_code": secrets.token_urlsafe(12)}
+
+@app.post("/api/meta/data-deletion")
+def meta_data_deletion():
+    return {"url": f"{FRONTEND_URL}/data-deletion", "confirmation_code": secrets.token_urlsafe(12)}
 
 @app.get("/api/channel")
 def channel(request: Request):
@@ -1686,7 +1888,7 @@ def _wrap_caption_text(text: str, max_chars: int = 30, max_lines: int = 2) -> st
     return r"\N".join(lines[:max_lines])
 
 
-def _write_ass_subtitles(job_id: int, subtitles: list[dict] | None, clip_start: float, clip_seconds: float) -> Path | None:
+def _write_ass_subtitles(job_id: int, subtitles: list[dict] | None, clip_start: float, clip_seconds: float, caption_preset: str = "clean", safe_zone: str = "all") -> Path | None:
     if not subtitles:
         return None
     events = []
@@ -1710,7 +1912,16 @@ def _write_ass_subtitles(job_id: int, subtitles: list[dict] | None, clip_start: 
     if not events:
         return None
     path = CLIP_DIR / f"clip-{job_id}.ass"
-    ass = """[Script Info]
+    presets={
+        "clean": (48, "&H00FFFFFF", "&H00000000", 2, 250),
+        "creator": (54, "&H00FFFFFF", "&H00202020", 3, 300),
+        "gaming": (56, "&H0000FF88", "&H00000000", 3, 330),
+        "impact": (62, "&H00FFFFFF", "&H00000000", 4, 360),
+    }
+    fontsize,primary,outline,outline_w,margin_v=presets.get(caption_preset,presets["clean"])
+    # Zona conservadora que evita controles/legendas das três plataformas verticais.
+    if safe_zone == "all": margin_v=max(margin_v,330)
+    ass = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -1719,7 +1930,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H78000000,-1,0,0,0,100,100,0,0,3,2,0,2,110,110,250,1
+Style: Default,Arial,{fontsize},{primary},&H000000FF,{outline},&H78000000,-1,0,0,0,100,100,0,0,3,{outline_w},0,2,110,110,{margin_v},1
 
 [Events]
 Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
@@ -1728,9 +1939,9 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
     return path
 
 
-def _make_clip(source: Path, job_id: int, start: float, seconds: float, crop_x: float | None = None, output_format: str = "short", subtitles: list[dict] | None = None, focus_sequence: list[dict] | None = None, creator_crop_x: float | None = None, creator_box: dict | None = None, layout_mode: str = "auto") -> Path:
+def _make_clip(source: Path, job_id: int, start: float, seconds: float, crop_x: float | None = None, output_format: str = "short", subtitles: list[dict] | None = None, focus_sequence: list[dict] | None = None, creator_crop_x: float | None = None, creator_box: dict | None = None, layout_mode: str = "auto", caption_preset: str = "clean", safe_zone: str = "all") -> Path:
     output = CLIP_DIR / f"clip-{job_id}.mp4"
-    ass_path = _write_ass_subtitles(job_id, subtitles, start, seconds)
+    ass_path = _write_ass_subtitles(job_id, subtitles, start, seconds, caption_preset, safe_zone)
 
     if output_format == "horizontal":
         vf = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
@@ -2629,6 +2840,8 @@ def edit_job(job_id: int, body: JobEditCreate, request: Request):
     job["subtitles"]=subs; job["subtitles_burned"]=bool(subs)
     if body.crop_x is not None: job["crop_x"]=body.crop_x
     if body.layout_mode in {"auto","gameplay","gameplay_creator"}: job["layout_mode"]=body.layout_mode
+    if body.caption_preset in {"clean","creator","gaming","impact"}: job["caption_preset"]=body.caption_preset
+    if body.safe_zone in {"all","youtube","instagram","tiktok"}: job["safe_zone"]=body.safe_zone
     start=float(job.get("start_seconds",0)); end=float(job.get("end_seconds",start+1)); duration=max(1.0,end-start)
     video_id=str(job.get("source") or "")
     uploaded = _uploaded_source(video_id) if job.get("source_mode") == "upload" else None
@@ -2643,7 +2856,7 @@ def edit_job(job_id: int, body: JobEditCreate, request: Request):
             render_start = 0.0
             render_subs = _relative_subtitles(subs,start)
         focus=[] if job.get("layout_mode")=="gameplay" else job.get("focus_sequence",[])
-        _make_clip(section,job_id,render_start,duration,crop_x=job.get("crop_x",0.5),output_format="short",subtitles=render_subs,focus_sequence=focus,creator_crop_x=job.get("creator_crop_x"),creator_box=job.get("creator_box"),layout_mode=job.get("layout_mode","auto"))
+        _make_clip(section,job_id,render_start,duration,crop_x=job.get("crop_x",0.5),output_format="short",subtitles=render_subs,focus_sequence=focus,creator_crop_x=job.get("creator_crop_x"),creator_box=job.get("creator_box"),layout_mode=job.get("layout_mode","auto"),caption_preset=job.get("caption_preset","clean"),safe_zone=job.get("safe_zone","all"))
     finally:
         if cleanup_section:
             try: section.unlink()
@@ -2844,6 +3057,40 @@ def publish_job(job_id: int, body: PublicationCreate, request: Request):
     job["status"] = "Agendado" if body.publish_at else "Publicado"
     return job
 
+
+@app.post("/api/publications/{job_id}/multi-publish")
+def multi_publish_job(job_id: int, body: MultiPublicationCreate, request: Request):
+    if not request.session.get("user"): raise HTTPException(401,"Faça login.")
+    job=_owned_job(request,job_id)
+    if not job: raise HTTPException(404,"Conteúdo não encontrado.")
+    if job.get("status") != "Aprovado para publicação": raise HTTPException(409,"O corte precisa estar aprovado antes de publicar.")
+    platforms=list(dict.fromkeys([p.lower() for p in body.platforms if p.lower() in {"youtube","instagram","tiktok"}]))
+    if not platforms: raise HTTPException(422,"Selecione ao menos uma plataforma.")
+    if body.publish_at and any(p != "youtube" for p in platforms): raise HTTPException(422,"Nesta beta, o agendamento automático está disponível apenas para YouTube. Instagram e TikTok publicam imediatamente.")
+    results={}; clip_path=_job_clip_path(job); caption=(body.description.strip() or body.title.strip())
+    if "youtube" in platforms:
+        if not request.session.get("youtube_access_token"): results["youtube"]={"ok":False,"error":"YouTube não conectado"}
+        else:
+            try:
+                status={"privacyStatus":"private" if body.publish_at else body.privacy_status,"selfDeclaredMadeForKids":bool(body.made_for_kids)}
+                if body.publish_at:
+                    dt=datetime.fromisoformat(body.publish_at.replace("Z","+00:00")); status["publishAt"]=dt.astimezone(timezone.utc).isoformat().replace("+00:00","Z")
+                y=_youtube_upload(request,clip_path,{"snippet":{"title":body.title.strip(),"description":body.description.strip(),"categoryId":"22"},"status":status})
+                results["youtube"]={"ok":True,"id":y.get("id"),"url":f"https://www.youtube.com/watch?v={y.get('id')}" if y.get("id") else None}
+            except HTTPException as e: results["youtube"]={"ok":False,"error":str(e.detail)}
+    if "instagram" in platforms:
+        try: results["instagram"]={"ok":True,**_instagram_publish(request,job,caption)}
+        except HTTPException as e: results["instagram"]={"ok":False,"error":str(e.detail)}
+    if "tiktok" in platforms:
+        try: results["tiktok"]={"ok":True,**_tiktok_publish(request,clip_path,caption,body.tiktok_privacy)}
+        except HTTPException as e: results["tiktok"]={"ok":False,"error":str(e.detail)}
+    job["publications"]=results
+    successful=[k for k,v in results.items() if v.get("ok")]
+    if successful:
+        job["status"]="Agendado" if body.publish_at else "Publicado"
+        job["publication"]={"platforms":results,"title":body.title.strip(),"description":body.description.strip(),"publish_at":body.publish_at,"uploaded_at":datetime.now(timezone.utc).isoformat()}
+    return {"job":job,"results":results}
+
 # Em produção o próprio FastAPI serve o frontend. Assim o beta usa um único domínio HTTPS
 # para interface, API e OAuth, sem URLs localhost expostas aos testadores.
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
@@ -2855,6 +3102,10 @@ def terms_page():
 @app.get("/privacy", include_in_schema=False)
 def privacy_page():
     return FileResponse(FRONTEND_DIR / "privacy.html", media_type="text/html")
+
+@app.get("/data-deletion", include_in_schema=False)
+def data_deletion_page():
+    return FileResponse(FRONTEND_DIR / "data-deletion.html", media_type="text/html")
 
 if FRONTEND_DIR.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
