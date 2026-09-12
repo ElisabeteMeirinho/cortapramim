@@ -49,7 +49,8 @@ GOOGLE_LOGIN_SCOPE = "openid email profile"
 YOUTUBE_SCOPE = (
     "openid email profile "
     "https://www.googleapis.com/auth/youtube.readonly "
-    "https://www.googleapis.com/auth/youtube.upload"
+    "https://www.googleapis.com/auth/youtube.upload "
+    "https://www.googleapis.com/auth/youtube.force-ssl"
 )
 
 MOCK_VIDEOS = [
@@ -186,7 +187,7 @@ def _fetch_google_user(access_token: str):
 
 @app.get("/api/health")
 def health():
-    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.2-beta","environment":"render" if RENDER_URL else "local"}
+    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.4-beta","environment":"render" if RENDER_URL else "local"}
 
 
 @app.get("/api/status")
@@ -1775,19 +1776,80 @@ def _parse_vtt_subtitles(path: Path) -> list[dict]:
     return result
 
 
-def _youtube_auto_subtitles(video_id: str) -> list[dict]:
-    """Obtém legendas/auto-legendas reais do YouTube sem baixar o vídeo inteiro.
+def _youtube_captions_api(request: Request, video_id: str) -> list[dict]:
+    """Baixa uma faixa de legenda pela YouTube Data API para vídeos do canal conectado.
 
-    No Render não existe, por padrão, o servidor local do PO Token Provider usado
-    no desenvolvimento. Por isso a captura de legendas tenta primeiro clientes
-    normais do yt-dlp sem depender do provider local e só usa POT quando
-    POT_PROVIDER_URL foi configurado explicitamente.
+    Evita depender do scraping do youtube.com no Render, onde datacenters podem receber
+    429/403. Requer o scope youtube.force-ssl e permissão do usuário sobre o vídeo.
+    """
+    token = request.session.get("youtube_access_token")
+    if not token or token == "mock-token":
+        return []
+
+    def api_get(url: str, *, params: dict | None = None):
+        nonlocal token
+        r = requests.get(url, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        if r.status_code == 401:
+            refreshed = _refresh_youtube_token(request)
+            if refreshed:
+                token = refreshed
+                r = requests.get(url, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        return r
+
+    try:
+        listed = api_get(
+            "https://www.googleapis.com/youtube/v3/captions",
+            params={"part": "snippet", "videoId": video_id},
+        )
+        if not listed.ok:
+            print(f"[captions-api] list {video_id}: HTTP {listed.status_code} {listed.text[:500]}")
+            return []
+        items = listed.json().get("items") or []
+        if not items:
+            print(f"[captions-api] Nenhuma faixa disponível para {video_id}.")
+            return []
+
+        def rank(item: dict):
+            sn = item.get("snippet") or {}
+            lang = str(sn.get("language") or "").lower()
+            lang_rank = 0 if lang in {"pt-br", "pt"} else (1 if lang.startswith("pt") else (2 if lang.startswith("en") else 3))
+            # Preferimos uma faixa publicável/normal; ASR continua aceito como fallback.
+            asr_rank = 1 if str(sn.get("trackKind") or "").upper() == "ASR" else 0
+            return (lang_rank, asr_rank)
+
+        for item in sorted(items, key=rank):
+            caption_id = item.get("id")
+            if not caption_id:
+                continue
+            downloaded = api_get(
+                f"https://www.googleapis.com/youtube/v3/captions/{caption_id}",
+                params={"tfmt": "vtt"},
+            )
+            if not downloaded.ok:
+                print(f"[captions-api] download {caption_id}: HTTP {downloaded.status_code} {downloaded.text[:500]}")
+                continue
+            temp = SOURCE_DIR / f"{video_id}.captions.api.vtt"
+            temp.write_bytes(downloaded.content)
+            parsed = _parse_vtt_subtitles(temp)
+            if parsed:
+                print(f"[captions-api] Legenda oficial obtida para {video_id}: {len(parsed)} segmentos.")
+                return parsed
+    except Exception as exc:
+        print(f"[captions-api] Falha para {video_id}: {exc}")
+    return []
+
+
+def _youtube_auto_subtitles(video_id: str, request: Request | None = None) -> list[dict]:
+    """Obtém legendas sem baixar o vídeo inteiro.
+
+    Em produção, quando há sessão YouTube, tenta primeiro a API oficial. O yt-dlp fica
+    como fallback para desenvolvimento/local e para casos em que a API não disponibiliza
+    a faixa. Assim um 429/403 do youtube.com não mascara uma legenda acessível ao dono.
     """
     prefix = SOURCE_DIR / f"{video_id}.captions"
 
     def parsed_cached() -> list[dict]:
         candidates = sorted(SOURCE_DIR.glob(f"{video_id}.captions*.vtt"))
-        # Prioriza PT, mas aceita qualquer idioma disponível como fallback para a IA.
         for lang in ("pt-BR", "pt", "en"):
             for candidate in candidates:
                 if f".{lang}." in candidate.name or candidate.name.endswith(f".{lang}.vtt"):
@@ -1804,6 +1866,11 @@ def _youtube_auto_subtitles(video_id: str) -> list[dict]:
     if cached:
         return cached
 
+    if request is not None:
+        official = _youtube_captions_api(request, video_id)
+        if official:
+            return official
+
     url = f"https://www.youtube.com/watch?v={video_id}"
     common = [
         sys.executable, "-m", "yt_dlp",
@@ -1816,9 +1883,6 @@ def _youtube_auto_subtitles(video_id: str) -> list[dict]:
         "--sub-format", "vtt",
         "-o", str(prefix) + ".%(ext)s",
     ]
-
-    # Importante: não força o bgutil localhost no Render. Esse provider só existe
-    # quando POT_PROVIDER_URL foi configurado explicitamente no ambiente.
     attempts = [
         ["--extractor-args", "youtube:player_client=web"],
         ["--extractor-args", "youtube:player_client=android"],
@@ -2521,9 +2585,9 @@ def _openai_finalize_metadata(body: JobCreate, video_id: str, finalists: list[di
     return result
 
 
-def _openai_highlights(body: JobCreate):
+def _openai_highlights(body: JobCreate, request: Request | None = None):
     video_id, youtube_url = _resolve_job_video(body)
-    subtitles = _youtube_auto_subtitles(video_id)
+    subtitles = _youtube_auto_subtitles(video_id, request)
     if not subtitles:
         raise HTTPException(422, "Não consegui obter a legenda/transcrição deste vídeo no YouTube. Tente novamente; se o vídeo realmente não tiver legendas, use o modo guiado.")
     candidates = _openai_text_candidates(body, subtitles)
@@ -2537,10 +2601,10 @@ def _openai_highlights(body: JobCreate):
     return youtube_url, finalists
 
 
-def _ai_highlights(body: JobCreate):
+def _ai_highlights(body: JobCreate, request: Request | None = None):
     provider = (os.getenv("AI_PROVIDER") or ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")).strip().lower()
     if provider == "openai":
-        return _openai_highlights(body)
+        return _openai_highlights(body, request)
     return _gemini_highlights(body)
 
 def _gemini_highlights(body: JobCreate):
@@ -2919,13 +2983,13 @@ def create_job(body: JobCreate, request: Request):
     if body.min_seconds > body.max_seconds: raise HTTPException(422, "Duração mínima não pode ser maior que a máxima.")
     if body.format not in {"short", "horizontal"}: raise HTTPException(422, "Formato automático inválido.")
     video_id, _ = _resolve_job_video(body)
-    youtube_url, highlights = _ai_highlights(body)
+    youtube_url, highlights = _ai_highlights(body, request)
     source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
     new_jobs=[]; base_id=int(datetime.now(timezone.utc).timestamp()*1000)
 
     # Busca a faixa real de legendas/auto-legendas do YouTube uma única vez.
     # Isso não baixa a live; é apenas o arquivo VTT de texto.
-    youtube_subtitles = _youtube_auto_subtitles(video_id) if source_mode != "upload" else []
+    youtube_subtitles = _youtube_auto_subtitles(video_id, request) if source_mode != "upload" else []
 
     # Upload manual continua funcionando como fallback. Para YouTube direto, a v10.4
     # NÃO baixa mais o vídeo/live inteiro: baixa somente cada janela escolhida pela IA.
