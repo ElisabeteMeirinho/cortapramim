@@ -46,10 +46,11 @@ async function init(){
     if($('#distributionYoutube')){$('#distributionYoutube').textContent=s.connected?'● Conectado':'○ Não conectado';$('#distributionYoutube').className=s.connected?'online':'offline'}
     document.querySelector('.connection-card.youtube')?.classList.toggle('connected',!!s.connected);
     if(s.connected){
-      $('#connectTop').textContent='✓ YouTube conectado';
-      $('#connectSide').textContent='✓ YouTube conectado';
+      if($('#connectSide')) $('#connectSide').textContent='✓ Conectado';
       await loadChannel(); await loadVideos();
     }else{
+      if($('#connectSide')) $('#connectSide').textContent='Conectar';
+      if($('#dashboardYoutubeBtn')){$('#dashboardYoutubeBtn').textContent='Conectar';$('#dashboardYoutubeBtn').onclick=connect}
       $('#videoGrid').innerHTML='<div class="empty panel">Conecte o YouTube para sincronizar automaticamente seus vídeos e lives.</div>';
     }
     await loadSocialStatus();
@@ -68,14 +69,14 @@ async function loadSocialStatus(){
     const igStatus=$('#dashboardInstagramStatus'),ttStatus=$('#dashboardTikTokStatus');
     if(igStatus)igStatus.textContent=ig?'✓ Conectado':'Não conectado';if(ttStatus)ttStatus.textContent=tt?'✓ Conectado':'Não conectado';
     const igBtn=$('#dashboardInstagramBtn'),ttBtn=$('#dashboardTikTokBtn');
-    if(igBtn){igBtn.disabled=false;igBtn.textContent=ig?'✓ Instagram conectado':'+ Conectar Instagram';igBtn.onclick=ig?null:connectInstagram}
-    if(ttBtn){ttBtn.disabled=false;ttBtn.textContent=tt?'✓ TikTok conectado':'+ Conectar TikTok';ttBtn.onclick=tt?null:connectTikTok}
+    if(igBtn){igBtn.disabled=false;igBtn.textContent=ig?'✓ Conectado':'Conectar';igBtn.onclick=ig?null:connectInstagram}
+    if(ttBtn){ttBtn.disabled=false;ttBtn.textContent=tt?'✓ Conectado':'Conectar';ttBtn.onclick=tt?null:connectTikTok}
     const di=$('#distributionInstagram'),dt=$('#distributionTikTok');
     if(di){di.textContent=ig?'● Conectado':'○ Não conectado';di.className=ig?'online':'offline'}
     if(dt){dt.textContent=tt?'● Conectado':'○ Não conectado';dt.className=tt?'online':'offline'}
   }catch(e){console.error(e)}
 }
-async function loadChannel(){try{const c=await api('/api/channel');if($('#channelName'))$('#channelName').textContent=c.title;if($('#channelState'))$('#channelState').innerHTML=`<div class="yt-circle">▶</div><p><b>${c.subscriberCount}</b> inscritos · ${c.videoCount} vídeos<br>${c.viewCount} visualizações</p><button class="ghost" onclick="showView('videos')">Abrir biblioteca</button>`;if($('#dashboardYoutubeAccount'))$('#dashboardYoutubeAccount').textContent=`${c.title} · ${c.subscriberCount} inscritos`;if($('#dashboardYoutubeBtn')){$('#dashboardYoutubeBtn').textContent='Abrir biblioteca';$('#dashboardYoutubeBtn').onclick=()=>showView('videos')}}catch(e){console.error(e)}}
+async function loadChannel(){try{const c=await api('/api/channel');if($('#channelName'))$('#channelName').textContent=c.title;if($('#channelState'))$('#channelState').innerHTML=`<div class="yt-circle">▶</div><p><b>${c.subscriberCount}</b> inscritos · ${c.videoCount} vídeos<br>${c.viewCount} visualizações</p><button class="ghost" onclick="showView('videos')">Abrir biblioteca</button>`;if($('#dashboardYoutubeAccount'))$('#dashboardYoutubeAccount').textContent=`${c.title} · ${c.subscriberCount} inscritos`;if($('#dashboardYoutubeBtn')){$('#dashboardYoutubeBtn').textContent='✓ Conectado';$('#dashboardYoutubeBtn').onclick=null}}catch(e){console.error(e)}}
 async function loadVideos(){try{videos=await api('/api/videos');renderVideos();const sel=$('#sourceVideo');sel.innerHTML='<option value="">Selecione um vídeo sincronizado</option>'+videos.map(v=>`<option value="${v.id}">${escapeHtml(v.title)}</option>`).join('')}catch(e){$('#videoGrid').innerHTML='<div class="empty panel">Não consegui carregar os vídeos. Confira a conexão com o YouTube.</div>'}}
 function renderVideos(){const list=currentFilter==='all'?videos:videos.filter(v=>v.kind===currentFilter);$('#videoGrid').innerHTML=list.length?list.map(v=>`<article class="video-card"><div class="thumb" style="background-image:url('${v.thumbnail||''}')"><span class="kind">${v.kind==='live'?'● LIVE':'▶ VÍDEO'}</span><span class="duration">${v.duration||'—'}</span></div><div class="video-info"><h3>${escapeHtml(v.title)}</h3><div class="video-meta"><span>${formatDate(v.publishedAt)}</span><span>${v.views||''}</span></div><button class="primary" onclick="useVideo('${v.id}')">✦ Criar cortes</button></div></article>`).join(''):'<div class="empty panel">Nada por aqui.</div>'}
 $$('.tab').forEach(t=>t.addEventListener('click',()=>{$$('.tab').forEach(x=>x.classList.remove('active'));t.classList.add('active');currentFilter=t.dataset.filter;renderVideos()}));

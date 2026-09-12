@@ -1776,50 +1776,75 @@ def _parse_vtt_subtitles(path: Path) -> list[dict]:
 
 
 def _youtube_auto_subtitles(video_id: str) -> list[dict]:
-    """Obtém legendas/auto-legendas reais do YouTube sem baixar o vídeo inteiro."""
+    """Obtém legendas/auto-legendas reais do YouTube sem baixar o vídeo inteiro.
+
+    No Render não existe, por padrão, o servidor local do PO Token Provider usado
+    no desenvolvimento. Por isso a captura de legendas tenta primeiro clientes
+    normais do yt-dlp sem depender do provider local e só usa POT quando
+    POT_PROVIDER_URL foi configurado explicitamente.
+    """
     prefix = SOURCE_DIR / f"{video_id}.captions"
-    # Reaproveita VTT já obtido no mesmo teste.
-    cached = sorted(SOURCE_DIR.glob(f"{video_id}.captions*.vtt"))
-    for candidate in cached:
-        parsed = _parse_vtt_subtitles(candidate)
-        if parsed:
-            return parsed
+
+    def parsed_cached() -> list[dict]:
+        candidates = sorted(SOURCE_DIR.glob(f"{video_id}.captions*.vtt"))
+        # Prioriza PT, mas aceita qualquer idioma disponível como fallback para a IA.
+        for lang in ("pt-BR", "pt", "en"):
+            for candidate in candidates:
+                if f".{lang}." in candidate.name or candidate.name.endswith(f".{lang}.vtt"):
+                    parsed = _parse_vtt_subtitles(candidate)
+                    if parsed:
+                        return parsed
+        for candidate in candidates:
+            parsed = _parse_vtt_subtitles(candidate)
+            if parsed:
+                return parsed
+        return []
+
+    cached = parsed_cached()
+    if cached:
+        return cached
 
     url = f"https://www.youtube.com/watch?v={video_id}"
-    cmd = [
+    common = [
         sys.executable, "-m", "yt_dlp",
         "--no-playlist", "--force-ipv4",
         "--js-runtimes", "node",
         "--remote-components", "ejs:github",
-    ] + _pot_yt_args("mweb") + [
         "--skip-download",
         "--write-subs", "--write-auto-subs",
-        "--sub-langs", "pt-BR,pt,en",
+        "--sub-langs", "pt-BR,pt,en,all,-live_chat",
         "--sub-format", "vtt",
         "-o", str(prefix) + ".%(ext)s",
-        url,
     ]
-    try:
-        subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            check=False, timeout=180,
-        )
-    except Exception:
-        return []
 
-    # yt-dlp inclui o idioma antes da extensão, ex.: captions.pt.vtt
-    candidates = sorted(SOURCE_DIR.glob(f"{video_id}.captions*.vtt"))
-    language_priority = ["pt-BR", "pt", "en"]
-    for lang in language_priority:
-        for candidate in candidates:
-            if f".{lang}." in candidate.name or candidate.name.endswith(f".{lang}.vtt"):
-                parsed = _parse_vtt_subtitles(candidate)
-                if parsed:
-                    return parsed
-    for candidate in candidates:
-        parsed = _parse_vtt_subtitles(candidate)
+    # Importante: não força o bgutil localhost no Render. Esse provider só existe
+    # quando POT_PROVIDER_URL foi configurado explicitamente no ambiente.
+    attempts = [
+        ["--extractor-args", "youtube:player_client=web"],
+        ["--extractor-args", "youtube:player_client=android"],
+        ["--extractor-args", "youtube:player_client=mweb"],
+    ]
+    if os.getenv("POT_PROVIDER_URL"):
+        attempts.append(_pot_yt_args("mweb"))
+
+    diagnostics = []
+    for extra in attempts:
+        try:
+            proc = subprocess.run(
+                common + extra + [url],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                check=False, timeout=180,
+            )
+            if proc.stderr:
+                diagnostics.append(proc.stderr[-1200:])
+        except Exception as exc:
+            diagnostics.append(str(exc))
+        parsed = parsed_cached()
         if parsed:
             return parsed
+
+    if diagnostics:
+        print(f"[captions] Falha ao obter legendas de {video_id}: {diagnostics[-1]}")
     return []
 
 
@@ -2500,7 +2525,7 @@ def _openai_highlights(body: JobCreate):
     video_id, youtube_url = _resolve_job_video(body)
     subtitles = _youtube_auto_subtitles(video_id)
     if not subtitles:
-        raise HTTPException(422, "Não encontrei legenda/transcrição neste vídeo para fazer a varredura econômica com OpenAI. Use outro vídeo com legendas ou o modo guiado.")
+        raise HTTPException(422, "Não consegui obter a legenda/transcrição deste vídeo no YouTube. Tente novamente; se o vídeo realmente não tiver legendas, use o modo guiado.")
     candidates = _openai_text_candidates(body, subtitles)
     if not candidates:
         raise HTTPException(502, "A OpenAI leu a transcrição, mas não encontrou candidatos válidos dentro da duração escolhida.")
