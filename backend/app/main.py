@@ -8,6 +8,8 @@ import re
 import html
 import base64
 import math
+import hashlib
+import hmac
 from pathlib import Path
 
 import yt_dlp
@@ -24,7 +26,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-app = FastAPI(title="Corta Pra Mim API", version="0.18.2-beta")
+app = FastAPI(title="Corta Pra Mim API", version="0.18.5-beta")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
 PRODUCTION = os.getenv("RENDER", "false").lower() == "true" or os.getenv("APP_ENV", "").lower() == "production"
@@ -149,11 +151,47 @@ def _client_config():
     return client_id, client_secret, redirect_uri
 
 
+def _oauth_state_secret() -> bytes:
+    return os.getenv("SESSION_SECRET", "dev-only-secret-change-me").encode("utf-8")
+
+
+def _make_google_oauth_state(flow: str) -> str:
+    payload = {
+        "provider": "google",
+        "flow": flow,
+        "ts": int(time.time()),
+        "nonce": secrets.token_urlsafe(12),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(_oauth_state_secret(), encoded.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{encoded}.{sig}"
+
+
+def _read_google_oauth_state(state: str) -> str:
+    try:
+        encoded, sig = state.rsplit(".", 1)
+        expected = hmac.new(_oauth_state_secret(), encoded.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            raise ValueError("assinatura inválida")
+        padded = encoded + "=" * (-len(encoded) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if payload.get("provider") != "google":
+            raise ValueError("provider inválido")
+        if abs(int(time.time()) - int(payload.get("ts", 0))) > 900:
+            raise ValueError("state expirado")
+        flow = str(payload.get("flow") or "")
+        if flow not in {"login", "youtube"}:
+            raise ValueError("flow inválido")
+        return flow
+    except Exception as exc:
+        print(f"[oauth-google] state inválido: {exc}")
+        raise HTTPException(400, "OAuth state inválido. Inicie a conexão com o YouTube novamente pelo Corta Pra Mim.")
+
+
 def _google_auth_redirect(request: Request, flow: str, scope: str, prompt: str = "select_account"):
     client_id, _, redirect_uri = _client_config()
-    state = secrets.token_urlsafe(24)
-    request.session["oauth_state"] = state
-    request.session["oauth_flow"] = flow
+    state = _make_google_oauth_state(flow)
     params = {
         "client_id": client_id,
         "redirect_uri": redirect_uri,
@@ -187,7 +225,7 @@ def _fetch_google_user(access_token: str):
 
 @app.get("/api/health")
 def health():
-    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.4-beta","environment":"render" if RENDER_URL else "local"}
+    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.5-beta","environment":"render" if RENDER_URL else "local"}
 
 
 @app.get("/api/status")
@@ -227,8 +265,7 @@ def youtube_login(request: Request):
 
 @app.get("/auth/youtube/callback")
 def google_callback(request: Request, code: str, state: str):
-    if state != request.session.get("oauth_state"):
-        raise HTTPException(400, "OAuth state inválido.")
+    flow = _read_google_oauth_state(state)
 
     client_id, client_secret, redirect_uri = _client_config()
     data = {
@@ -248,9 +285,6 @@ def google_callback(request: Request, code: str, state: str):
         request.session.clear()
         return RedirectResponse(f"{FRONTEND_URL}/home.html?beta_denied=1")
     request.session["user"] = user
-
-    flow = request.session.pop("oauth_flow", "login")
-    request.session.pop("oauth_state", None)
 
     if flow == "youtube":
         request.session["youtube_access_token"] = access_token
