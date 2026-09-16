@@ -26,7 +26,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-app = FastAPI(title="Corta Pra Mim API", version="0.18.5-beta")
+app = FastAPI(title="Corta Pra Mim API", version="0.18.6-beta")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
 PRODUCTION = os.getenv("RENDER", "false").lower() == "true" or os.getenv("APP_ENV", "").lower() == "production"
@@ -48,11 +48,12 @@ app.add_middleware(
 )
 
 GOOGLE_LOGIN_SCOPE = "openid email profile"
+YOUTUBE_CAPTIONS_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 YOUTUBE_SCOPE = (
     "openid email profile "
     "https://www.googleapis.com/auth/youtube.readonly "
     "https://www.googleapis.com/auth/youtube.upload "
-    "https://www.googleapis.com/auth/youtube.force-ssl"
+    f"{YOUTUBE_CAPTIONS_SCOPE}"
 )
 
 MOCK_VIDEOS = [
@@ -225,15 +226,19 @@ def _fetch_google_user(access_token: str):
 
 @app.get("/api/health")
 def health():
-    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.5-beta","environment":"render" if RENDER_URL else "local"}
+    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.6-beta","environment":"render" if RENDER_URL else "local"}
 
 
 @app.get("/api/status")
 def status(request: Request):
+    connected = bool(request.session.get("youtube_access_token"))
+    scope_status = _youtube_scope_status(request) if connected else {"known": False, "captions_ready": None}
     return {
         "authenticated": bool(request.session.get("user")),
-        "connected": bool(request.session.get("youtube_access_token")),
+        "connected": connected,
         "mock": MOCK_YOUTUBE,
+        "captions_scope_known": scope_status.get("known", False),
+        "captions_scope_ready": scope_status.get("captions_ready"),
     }
 
 
@@ -324,6 +329,69 @@ def _refresh_youtube_token(request: Request) -> str | None:
     if token:
         request.session["youtube_access_token"] = token
     return token
+
+
+def _youtube_scope_status(request: Request) -> dict:
+    """Confere apenas se o token atual recebeu o scope necessário para captions.
+
+    Não expõe token nem a lista completa de permissões ao frontend. Se o tokeninfo
+    estiver temporariamente indisponível, devolve ``known=False`` e deixa a chamada
+    real da API decidir.
+    """
+    token = request.session.get("youtube_access_token")
+    if not token or token == "mock-token":
+        return {"known": bool(token), "captions_ready": token == "mock-token"}
+    try:
+        r = requests.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"access_token": token},
+            timeout=12,
+        )
+        if not r.ok:
+            return {"known": False, "captions_ready": None}
+        scopes = set(str(r.json().get("scope") or "").split())
+        return {
+            "known": True,
+            "captions_ready": YOUTUBE_CAPTIONS_SCOPE in scopes,
+        }
+    except requests.RequestException:
+        return {"known": False, "captions_ready": None}
+
+
+def _youtube_reconnect_error(message: str | None = None) -> HTTPException:
+    return HTTPException(
+        409,
+        detail={
+            "code": "YOUTUBE_RECONNECT_REQUIRED",
+            "message": message or (
+                "Sua conexão do YouTube foi criada antes da permissão de legendas. "
+                "Reconecte o YouTube uma vez para liberar a leitura oficial das captions."
+            ),
+        },
+    )
+
+
+def _is_insufficient_scope_response(response: requests.Response) -> bool:
+    if response.status_code != 403:
+        return False
+    text = (response.text or "").lower()
+    if "access_token_scope_insufficient" in text or "insufficient authentication scopes" in text:
+        return True
+    try:
+        payload = response.json()
+    except Exception:
+        return False
+    stack = [payload]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                if key in {"reason", "status", "message"} and "scope" in str(value).lower():
+                    return True
+                stack.append(value)
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
 
 
 def _headers(request: Request):
@@ -1820,6 +1888,10 @@ def _youtube_captions_api(request: Request, video_id: str) -> list[dict]:
     if not token or token == "mock-token":
         return []
 
+    scope_status = _youtube_scope_status(request)
+    if scope_status.get("known") and scope_status.get("captions_ready") is False:
+        raise _youtube_reconnect_error()
+
     def api_get(url: str, *, params: dict | None = None):
         nonlocal token
         r = requests.get(url, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=30)
@@ -1837,6 +1909,8 @@ def _youtube_captions_api(request: Request, video_id: str) -> list[dict]:
         )
         if not listed.ok:
             print(f"[captions-api] list {video_id}: HTTP {listed.status_code} {listed.text[:500]}")
+            if _is_insufficient_scope_response(listed):
+                raise _youtube_reconnect_error()
             return []
         items = listed.json().get("items") or []
         if not items:
@@ -1861,6 +1935,8 @@ def _youtube_captions_api(request: Request, video_id: str) -> list[dict]:
             )
             if not downloaded.ok:
                 print(f"[captions-api] download {caption_id}: HTTP {downloaded.status_code} {downloaded.text[:500]}")
+                if _is_insufficient_scope_response(downloaded):
+                    raise _youtube_reconnect_error()
                 continue
             temp = SOURCE_DIR / f"{video_id}.captions.api.vtt"
             temp.write_bytes(downloaded.content)
@@ -1868,6 +1944,8 @@ def _youtube_captions_api(request: Request, video_id: str) -> list[dict]:
             if parsed:
                 print(f"[captions-api] Legenda oficial obtida para {video_id}: {len(parsed)} segmentos.")
                 return parsed
+    except HTTPException:
+        raise
     except Exception as exc:
         print(f"[captions-api] Falha para {video_id}: {exc}")
     return []
@@ -1904,6 +1982,13 @@ def _youtube_auto_subtitles(video_id: str, request: Request | None = None) -> li
         official = _youtube_captions_api(request, video_id)
         if official:
             return official
+        # Em datacenter (Render), insistir em scraping de captions após a API oficial
+        # falhar costuma terminar em 429/403 do youtube.com. Em produção preferimos
+        # devolver "sem faixa" e seguir para Gemini + transcrição dos trechos finais.
+        allow_cloud_scraping = os.getenv("YT_DLP_CAPTIONS_FALLBACK", "false").lower() == "true"
+        if PRODUCTION and not allow_cloud_scraping:
+            print(f"[captions] API oficial sem faixa para {video_id}; yt-dlp captions ignorado no Render.")
+            return []
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     common = [
@@ -1944,6 +2029,73 @@ def _youtube_auto_subtitles(video_id: str, request: Request | None = None) -> li
     if diagnostics:
         print(f"[captions] Falha ao obter legendas de {video_id}: {diagnostics[-1]}")
     return []
+
+
+def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: float | None = None) -> list[dict]:
+    """Transcreve somente o trecho já necessário para o corte.
+
+    É fallback de legenda, não mecanismo de descoberta da live inteira. Assim evitamos
+    baixar/transcrever horas de vídeo quando a faixa oficial do YouTube não existe.
+    """
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key or not source.exists():
+        return []
+
+    stamp = hashlib.sha1(f"{source}:{start}:{duration}:{source.stat().st_mtime_ns}".encode()).hexdigest()[:14]
+    audio_path = SOURCE_DIR / f"transcribe-{stamp}.mp3"
+    cmd = ["ffmpeg", "-y"]
+    if start > 0:
+        cmd += ["-ss", f"{start:.3f}"]
+    cmd += ["-i", str(source)]
+    if duration is not None and duration > 0:
+        cmd += ["-t", f"{duration:.3f}"]
+    cmd += ["-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", str(audio_path)]
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=240)
+        if proc.returncode != 0 or not audio_path.exists() or audio_path.stat().st_size < 1000:
+            print(f"[transcribe] ffmpeg falhou: {proc.stderr[-700:]}")
+            return []
+
+        model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1").strip() or "whisper-1"
+        with audio_path.open("rb") as fh:
+            files = {"file": (audio_path.name, fh, "audio/mpeg")}
+            data = {"model": model, "response_format": "verbose_json"}
+            language = os.getenv("TRANSCRIBE_LANGUAGE", "").strip()
+            if language:
+                data["language"] = language
+            r = requests.post(
+                "https://api.openai.com/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                files=files,
+                data=data,
+                timeout=300,
+            )
+        if not r.ok:
+            print(f"[transcribe] OpenAI HTTP {r.status_code}: {r.text[:700]}")
+            return []
+        payload = r.json()
+        segments = payload.get("segments") or []
+        out = []
+        for seg in segments:
+            try:
+                a, b = float(seg.get("start", 0)), float(seg.get("end", 0))
+            except (TypeError, ValueError):
+                continue
+            text = re.sub(r"\s+", " ", str(seg.get("text") or "")).strip()
+            if text and b > a:
+                out.append({"start": a, "end": b, "text": text[:220]})
+        if out:
+            print(f"[transcribe] Trecho transcrito pela OpenAI: {len(out)} segmentos.")
+        return out
+    except Exception as exc:
+        print(f"[transcribe] Falha: {exc}")
+        return []
+    finally:
+        try:
+            audio_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _subtitles_for_interval(subtitles: list[dict], start: float, end: float) -> list[dict]:
@@ -2638,7 +2790,21 @@ def _openai_highlights(body: JobCreate, request: Request | None = None):
 def _ai_highlights(body: JobCreate, request: Request | None = None):
     provider = (os.getenv("AI_PROVIDER") or ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")).strip().lower()
     if provider == "openai":
-        return _openai_highlights(body, request)
+        try:
+            return _openai_highlights(body, request)
+        except HTTPException as exc:
+            # Se a descoberta por transcrição não puder começar (sem captions ou token
+            # antigo), o Gemini ainda consegue analisar áudio+imagem diretamente pelo
+            # link do YouTube. A legenda do corte final será transcrita depois, apenas
+            # para os trechos vencedores.
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            recoverable = exc.status_code in {409, 422} and (
+                exc.status_code == 422 or detail.get("code") == "YOUTUBE_RECONNECT_REQUIRED"
+            )
+            if recoverable and os.getenv("GEMINI_API_KEY"):
+                print(f"[ai] OpenAI sem transcrição de descoberta; fallback Gemini: {exc.detail}")
+                return _gemini_highlights(body)
+            raise
     return _gemini_highlights(body)
 
 def _gemini_highlights(body: JobCreate):
@@ -3022,8 +3188,21 @@ def create_job(body: JobCreate, request: Request):
     new_jobs=[]; base_id=int(datetime.now(timezone.utc).timestamp()*1000)
 
     # Busca a faixa real de legendas/auto-legendas do YouTube uma única vez.
-    # Isso não baixa a live; é apenas o arquivo VTT de texto.
-    youtube_subtitles = _youtube_auto_subtitles(video_id, request) if source_mode != "upload" else []
+    # Isso não baixa a live; é apenas o arquivo VTT de texto. Tokens antigos podem
+    # não ter youtube.force-ssl; nesse caso o corte continua e transcrevemos somente
+    # os trechos finais, enquanto o frontend pede uma reconexão do YouTube.
+    caption_warning = None
+    youtube_subtitles = []
+    if source_mode != "upload":
+        try:
+            youtube_subtitles = _youtube_auto_subtitles(video_id, request)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            if exc.status_code == 409 and detail.get("code") == "YOUTUBE_RECONNECT_REQUIRED":
+                caption_warning = detail.get("message")
+                print(f"[captions] Continuando sem faixa oficial: {caption_warning}")
+            else:
+                raise
 
     # Upload manual continua funcionando como fallback. Para YouTube direto, a v10.4
     # NÃO baixa mais o vídeo/live inteiro: baixa somente cada janela escolhida pela IA.
@@ -3042,6 +3221,12 @@ def create_job(body: JobCreate, request: Request):
                 start=max(0.0,min(original_start,max(0.0,total-1)))
                 end=max(start+1,min(original_end,total))
                 subtitles=_subtitles_for_interval(youtube_subtitles, start, end) if youtube_subtitles else h.get("subtitles", [])
+                if not subtitles:
+                    relative_transcript = _openai_transcribe_interval(uploaded, start, end-start)
+                    subtitles = [
+                        {"start": start + float(x["start"]), "end": start + float(x["end"]), "text": x["text"]}
+                        for x in relative_transcript
+                    ]
                 h["subtitles"] = subtitles
                 _make_clip(uploaded,job_id,start,end-start,crop_x=h.get("crop_x") if body.format == "short" else None,output_format=body.format,subtitles=subtitles,focus_sequence=h.get("focus_sequence"),creator_crop_x=h.get("creator_crop_x"),creator_box=h.get("creator_box"),layout_mode="auto")
             else:
@@ -3049,8 +3234,15 @@ def create_job(body: JobCreate, request: Request):
                 section_source = _download_youtube_section(video_id, original_start, original_end, job_id)
                 duration = max(1.0, original_end-original_start)
                 absolute_subtitles = _subtitles_for_interval(youtube_subtitles, original_start, original_end) if youtube_subtitles else h.get("subtitles", [])
+                if absolute_subtitles:
+                    subtitles = _relative_subtitles(absolute_subtitles, original_start)
+                else:
+                    subtitles = _openai_transcribe_interval(section_source, 0.0, duration)
+                    absolute_subtitles = [
+                        {"start": original_start + float(x["start"]), "end": original_start + float(x["end"]), "text": x["text"]}
+                        for x in subtitles
+                    ]
                 h["subtitles"] = absolute_subtitles
-                subtitles = _relative_subtitles(absolute_subtitles, original_start)
                 _make_clip(section_source,job_id,0.0,duration,crop_x=h.get("crop_x") if body.format == "short" else None,output_format=body.format,subtitles=subtitles,focus_sequence=h.get("focus_sequence"),creator_crop_x=h.get("creator_crop_x"),creator_box=h.get("creator_box"),layout_mode="auto")
                 start, end = original_start, original_end
                 # O arquivo intermediário não é mais necessário depois do Short pronto.
@@ -3061,14 +3253,21 @@ def create_job(body: JobCreate, request: Request):
 
             elapsed = max(0, round(end-start))
             duration_label = f"{elapsed//60}min {elapsed%60:02d}s" if elapsed >= 60 else f"{elapsed}s"
-            job={"id":job_id,"owner_id":_owner_id(request),"source":video_id,"source_url":youtube_url,"type":"Video" if body.format=="horizontal" else "Short","title":h["title"],"duration":duration_label,"start_seconds":round(start,1),"end_seconds":round(end,1),"score":h["score"],"ai_reason":h["reason"],"caption":h["caption"],"crop_x":h.get("crop_x",0.5) if body.format=="short" else None,"creator_crop_x":h.get("creator_crop_x") if body.format=="short" else None,"creator_box":h.get("creator_box") if body.format=="short" else None,"layout_mode":"auto","focus_sequence":h.get("focus_sequence",[]) if body.format=="short" else [],"subtitles":h.get("subtitles",[]),"subtitles_burned":bool(h.get("subtitles")),"status":"Pronto para aprovação","preview_url":f"/media/clips/clip-{job_id}.mp4","settings":body.model_dump(),"format":body.format,"source_mode":"ai_youtube_section" if uploaded is None else "upload","publication":None}
+            job={"id":job_id,"owner_id":_owner_id(request),"source":video_id,"source_url":youtube_url,"type":"Video" if body.format=="horizontal" else "Short","title":h["title"],"duration":duration_label,"start_seconds":round(start,1),"end_seconds":round(end,1),"score":h["score"],"ai_reason":h["reason"],"caption":h["caption"],"crop_x":h.get("crop_x",0.5) if body.format=="short" else None,"creator_crop_x":h.get("creator_crop_x") if body.format=="short" else None,"creator_box":h.get("creator_box") if body.format=="short" else None,"layout_mode":"auto","focus_sequence":h.get("focus_sequence",[]) if body.format=="short" else [],"subtitles":h.get("subtitles",[]),"subtitles_burned":bool(h.get("subtitles")),"status":"Pronto para aprovação","preview_url":f"/media/clips/clip-{job_id}.mp4","settings":body.model_dump(),"format":body.format,"source_mode":"ai_youtube_section" if uploaded is None else "upload","publication":None,"caption_warning":caption_warning}
             JOBS.insert(0,job); new_jobs.append(job)
     except HTTPException as exc:
         if exc.status_code == 409:
             raise HTTPException(409, detail={"code":"SOURCE_UPLOAD_REQUIRED","message":"A IA já encontrou os melhores momentos pelo link, mas este servidor não conseguiu obter os trechos do YouTube para renderizar os vídeos.","ai_analyzed":True,"youtube_url":youtube_url,"highlights":highlights})
         raise
 
-    return {"created":new_jobs,"ai":("openai" if os.getenv("OPENAI_API_KEY") else "gemini"),"youtube_url":youtube_url,"optimized_sections": uploaded is None}
+    used_ai = "gemini" if any(h.get("gemini_model") for h in highlights) else ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")
+    return {
+        "created": new_jobs,
+        "ai": used_ai,
+        "youtube_url": youtube_url,
+        "optimized_sections": uploaded is None,
+        "caption_warning": caption_warning,
+    }
 
 
 @app.post("/api/jobs/{job_id}/approve")

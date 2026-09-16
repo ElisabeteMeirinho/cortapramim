@@ -5,7 +5,7 @@ const PLATFORM_LOGOS={
   instagram:`<svg class="choice-platform-logo" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igChoice" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FFD600"/><stop offset=".35" stop-color="#FF7A00"/><stop offset=".65" stop-color="#FF0169"/><stop offset="1" stop-color="#D300C5"/></linearGradient></defs><rect x="2" y="2" width="20" height="20" rx="6" fill="url(#igChoice)"/><rect x="6.3" y="6.3" width="11.4" height="11.4" rx="3.5" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="16.3" cy="7.8" r="1.1" fill="#fff"/></svg>`,
   tiktok:`<svg class="choice-platform-logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#000"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#25F4EE" transform="translate(-.5,.3)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#FE2C55" transform="translate(.5,-.2)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#fff"/></svg>`
 };
-let videos=[]; let currentFilter='all'; let currentUser=null; let youtubeConnected=false; let socialStatus={instagram:{connected:false},tiktok:{connected:false}}; let jobsById={};
+let videos=[]; let currentFilter='all'; let currentUser=null; let youtubeConnected=false; let youtubeCaptionsReconnect=false; let socialStatus={instagram:{connected:false},tiktok:{connected:false}}; let jobsById={};
 const $=s=>document.querySelector(s); const $$=s=>document.querySelectorAll(s);
 const titles={dashboard:'O que vamos cortar hoje?',videos:'Seus vídeos. A IA escolhe os momentos.',studio:'Diz como quer. A IA corta.',approvals:'Só falta o seu OK.',schedule:'Publicar também pode ser automático.',settings:'Ensine seu estilo à IA.'};
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2800)}
@@ -14,6 +14,12 @@ function showView(view){$$('.view').forEach(x=>x.classList.remove('active'));$(`
 $$('[data-view]').forEach(el=>el.addEventListener('click',()=>showView(el.dataset.view)));
 async function api(path,opts={}){const r=await fetch(API+path,{credentials:'include',headers:{'Content-Type':'application/json',...(opts.headers||{})},...opts});if(!r.ok){const raw=await r.text();let data=null;try{data=JSON.parse(raw)}catch{}const detail=data?.detail;const payload=(detail&&typeof detail==='object')?detail:null;const message=payload?.message||(typeof detail==='string'?detail:raw)||'Erro na API';const err=new Error(message);err.status=r.status;err.code=payload?.code||null;err.detail=payload||detail;throw err}return r.json()}
 function connect(){location.href=API+'/auth/youtube'}
+function applyYoutubeScopeState(){
+  if(!youtubeConnected||!youtubeCaptionsReconnect)return;
+  if($('#dashboardYoutubeStatus')) $('#dashboardYoutubeStatus').textContent='⚠ Reconectar para liberar legendas';
+  if($('#connectSide')){$('#connectSide').textContent='↻ Reconectar';$('#connectSide').onclick=connect}
+  if($('#dashboardYoutubeBtn')){$('#dashboardYoutubeBtn').textContent='↻ Reconectar';$('#dashboardYoutubeBtn').disabled=false;$('#dashboardYoutubeBtn').onclick=connect}
+}
 ['#connectTop','#connectSide','#connectCard'].forEach(id=>$(id)?.addEventListener('click',connect));
 window.connectInstagram=()=>location.href=API+'/auth/instagram';
 window.connectTikTok=()=>location.href=API+'/auth/tiktok';
@@ -41,13 +47,14 @@ async function init(){
     const s=await api('/api/status');
     $('#apiStatus').classList.add('online');
     youtubeConnected=!!s.connected;
-    $('#apiStatus').textContent=s.connected?'YOUTUBE ON':'API ON';
+    youtubeCaptionsReconnect=!!(s.connected&&s.captions_scope_known&&s.captions_scope_ready===false);
+    $('#apiStatus').textContent=s.connected?(youtubeCaptionsReconnect?'YOUTUBE · REAUTORIZAR':'YOUTUBE ON'):'API ON';
     if($('#dashboardYoutubeStatus')) $('#dashboardYoutubeStatus').textContent=s.connected?'✓ Conectado':'Não conectado';
     if($('#distributionYoutube')){$('#distributionYoutube').textContent=s.connected?'● Conectado':'○ Não conectado';$('#distributionYoutube').className=s.connected?'online':'offline'}
     document.querySelector('.connection-card.youtube')?.classList.toggle('connected',!!s.connected);
     if(s.connected){
       if($('#connectSide')) $('#connectSide').textContent='✓ Conectado';
-      await loadChannel(); await loadVideos();
+      await loadChannel(); await loadVideos(); applyYoutubeScopeState();
     }else{
       if($('#connectSide')) $('#connectSide').textContent='Conectar';
       if($('#dashboardYoutubeBtn')){$('#dashboardYoutubeBtn').textContent='Conectar';$('#dashboardYoutubeBtn').onclick=connect}
@@ -224,13 +231,16 @@ $('#jobForm')?.addEventListener('submit',async e=>{
   try{
     const result=await api('/api/jobs',{method:'POST',body:JSON.stringify(payload)});
     const n=result?.created?.length||payload.quantity;
-    setCreateState('ok', `IA concluída: ${n} melhor${n===1?' momento':'es momentos'} encontrado${n===1?'':'s'} e transformado${n===1?'':'s'} em corte${n===1?'':'s'}.`);
+    const captionNote=result?.caption_warning?' A conexão antiga do YouTube não liberou a faixa oficial; os trechos finais usaram a transcrição disponível. Reconecte o YouTube depois para corrigir a permissão.':'';
+    setCreateState('ok', `IA concluída: ${n} melhor${n===1?' momento':'es momentos'} encontrado${n===1?'':'s'} e transformado${n===1?'':'s'} em corte${n===1?'':'s'}.${captionNote}`);
+    if(result?.caption_warning){youtubeCaptionsReconnect=true;applyYoutubeScopeState()}
     toast(payload.format==='horizontal'?'Vídeos criados ✂':'Cortes criados ✂');
     await loadJobs();
     finishProcessing(true);
   }catch(err){
     console.error('Erro ao criar cortes',err);
-    const msg=err.status===401?'Conecte sua conta e o YouTube':`Não consegui criar os cortes. ${String(err.message||'').slice(0,180)}`;
+    if(err.code==='YOUTUBE_RECONNECT_REQUIRED'){youtubeCaptionsReconnect=true;applyYoutubeScopeState()}
+    const msg=err.status===401?'Conecte sua conta e o YouTube':err.code==='YOUTUBE_RECONNECT_REQUIRED'?'Reconecte o YouTube uma vez para liberar a permissão oficial de legendas.':`Não consegui criar os cortes. ${String(err.message||'').slice(0,180)}`;
     setCreateState('error', msg);
     finishProcessing(false,msg);
     toast('Erro ao criar os cortes');
