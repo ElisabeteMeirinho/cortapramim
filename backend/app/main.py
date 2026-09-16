@@ -10,6 +10,8 @@ import base64
 import math
 import hashlib
 import hmac
+import sqlite3
+import uuid
 from pathlib import Path
 
 import yt_dlp
@@ -26,7 +28,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-app = FastAPI(title="Corta Pra Mim API", version="0.18.7-beta")
+app = FastAPI(title="Corta Pra Mim API", version="0.19.0-beta")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
 PRODUCTION = os.getenv("RENDER", "false").lower() == "true" or os.getenv("APP_ENV", "").lower() == "production"
@@ -67,12 +69,133 @@ SOURCE_DIR = MEDIA_DIR / "sources"
 CLIP_DIR = MEDIA_DIR / "clips"
 SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 CLIP_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
+
 
 ALLOWED_SOURCE_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 MAX_SOURCE_UPLOAD_BYTES = int(os.getenv("MAX_SOURCE_UPLOAD_MB", "700")) * 1024 * 1024
 
 JOBS = []
+
+# --- SaaS / segurança / planos ---------------------------------------------
+DB_PATH = Path(os.getenv("CPM_DB_PATH", str(Path(__file__).resolve().parent.parent / "cpm.sqlite3")))
+MASTER_EMAILS = {e.strip().lower() for e in os.getenv("MASTER_EMAILS", "").split(",") if e.strip()}
+TRIAL_VIDEO_LIMIT = 3
+PLAN_CATALOG = {
+    "trial": {"name": "Teste", "price": 0, "video_limit": 3},
+    "creator": {"name": "Creator", "price": None, "video_limit": None},
+    "pro": {"name": "Pro", "price": None, "video_limit": None},
+    "unlimited": {"name": "Unlimited", "price": 149.90, "video_limit": None},
+}
+
+def _db():
+    con = sqlite3.connect(DB_PATH, timeout=20)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA foreign_keys=ON")
+    return con
+
+def _init_db():
+    with _db() as con:
+        con.executescript("""
+        CREATE TABLE IF NOT EXISTS users(
+          id TEXT PRIMARY KEY, google_sub TEXT UNIQUE, email TEXT UNIQUE NOT NULL, name TEXT,
+          role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL, last_login_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS channels(
+          channel_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, title TEXT,
+          trial_used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+          FOREIGN KEY(owner_user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS subscriptions(
+          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'trial',
+          access_source TEXT NOT NULL DEFAULT 'self_signup', status TEXT NOT NULL DEFAULT 'trial',
+          starts_at TEXT, ends_at TEXT, provider TEXT, provider_subscription_id TEXT,
+          current_period_end TEXT, last_payment_status TEXT, updated_at TEXT NOT NULL,
+          FOREIGN KEY(user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS contract_acceptances(
+          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, plan TEXT NOT NULL, contract_version TEXT NOT NULL,
+          accepted_at TEXT NOT NULL, ip_hash TEXT, user_agent TEXT,
+          FOREIGN KEY(user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS payment_events(
+          id TEXT PRIMARY KEY, user_id TEXT, provider TEXT NOT NULL, provider_event_id TEXT UNIQUE,
+          event_type TEXT, status TEXT, amount REAL, received_at TEXT NOT NULL, raw_json TEXT
+        );
+        """)
+
+_init_db()
+
+def _now_iso(): return datetime.now(timezone.utc).isoformat()
+
+def _ensure_user(user: dict) -> dict:
+    email=(user.get("email") or "").strip().lower(); sub=str(user.get("sub") or "").strip()
+    if not email: raise HTTPException(400,"Conta Google sem e-mail.")
+    role="master" if email in MASTER_EMAILS else "user"
+    with _db() as con:
+        row=con.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
+        if row:
+            con.execute("UPDATE users SET name=?,google_sub=COALESCE(NULLIF(?,''),google_sub),role=?,last_login_at=? WHERE id=?",(user.get("name"),sub,role,_now_iso(),row["id"]))
+            uid=row["id"]
+        else:
+            uid=str(uuid.uuid4()); now=_now_iso()
+            con.execute("INSERT INTO users(id,google_sub,email,name,role,created_at,last_login_at) VALUES(?,?,?,?,?,?,?)",(uid,sub or None,email,user.get("name"),role,now,now))
+            con.execute("INSERT INTO subscriptions(id,user_id,plan,access_source,status,starts_at,updated_at) VALUES(?,?,?,?,?,?,?)",(str(uuid.uuid4()),uid,"trial","self_signup","trial",now,now))
+    return {**user,"app_user_id":uid,"role":role}
+
+def _app_user(request: Request):
+    u=request.session.get("user")
+    if not u: raise HTTPException(401,"Faça login.")
+    return _ensure_user(u)
+
+def _require_master(request: Request):
+    u=_app_user(request)
+    if u.get("role")!="master": raise HTTPException(403,"Acesso restrito ao Master.")
+    return u
+
+def _subscription(uid: str):
+    with _db() as con:
+        r=con.execute("SELECT * FROM subscriptions WHERE user_id=? ORDER BY updated_at DESC LIMIT 1",(uid,)).fetchone()
+    return dict(r) if r else None
+
+def _effective_access(uid: str):
+    sub=_subscription(uid) or {"plan":"trial","status":"trial","access_source":"self_signup"}
+    if sub.get("ends_at"):
+        try:
+            if datetime.fromisoformat(sub["ends_at"].replace("Z","+00:00")) < datetime.now(timezone.utc):
+                return {**sub,"plan":"trial","status":"expired"}
+        except Exception: pass
+    if sub.get("status") in {"payment_failed","past_due","canceled","expired"}:
+        return {**sub,"effective_plan":"trial"}
+    return {**sub,"effective_plan":sub.get("plan","trial")}
+
+def _trial_used_for_user(uid: str) -> int:
+    with _db() as con:
+        r=con.execute("SELECT COALESCE(MAX(trial_used),0) n FROM channels WHERE owner_user_id=?",(uid,)).fetchone()
+    return int(r["n"] or 0)
+
+def _assert_can_process(request: Request):
+    u=_app_user(request); access=_effective_access(u["app_user_id"])
+    if access.get("effective_plan","trial")!="trial": return
+    used=_trial_used_for_user(u["app_user_id"])
+    if used >= TRIAL_VIDEO_LIMIT:
+        raise HTTPException(402, detail={"code":"PLAN_REQUIRED","message":"Seus 3 vídeos gratuitos já foram utilizados. Escolha um plano para continuar.","trial_used":used,"trial_limit":TRIAL_VIDEO_LIMIT})
+
+def _consume_trial(request: Request, video_id: str):
+    u=_app_user(request); access=_effective_access(u["app_user_id"])
+    if access.get("effective_plan","trial")!="trial": return
+    # Sem channel_id ainda, usamos um identificador do canal conectado quando disponível.
+    channel=request.session.get("channel") or {}
+    cid=str(channel.get("id") or channel.get("channel_id") or f"user:{u['app_user_id']}")
+    title=channel.get("title")
+    with _db() as con:
+        existing=con.execute("SELECT * FROM channels WHERE channel_id=?",(cid,)).fetchone()
+        if existing and existing["owner_user_id"] != u["app_user_id"] and int(existing["trial_used"] or 0)>=TRIAL_VIDEO_LIMIT:
+            raise HTTPException(402, detail={"code":"CHANNEL_TRIAL_USED","message":"Este canal do YouTube já utilizou os 3 vídeos gratuitos.","trial_limit":TRIAL_VIDEO_LIMIT})
+        if not existing:
+            con.execute("INSERT INTO channels(channel_id,owner_user_id,title,trial_used,created_at) VALUES(?,?,?,?,?)",(cid,u["app_user_id"],title,1,_now_iso()))
+        else:
+            con.execute("UPDATE channels SET trial_used=trial_used+1,title=COALESCE(?,title) WHERE channel_id=?",(title,cid))
 
 class GuidedJobCreate(BaseModel):
     video_id: str
@@ -226,7 +349,7 @@ def _fetch_google_user(access_token: str):
 
 @app.get("/api/health")
 def health():
-    return {"name":"Corta Pra Mim API","status":"ok","version":"0.18.6-beta","environment":"render" if RENDER_URL else "local"}
+    return {"name":"Corta Pra Mim API","status":"ok","version":"0.19.0-beta","environment":"render" if RENDER_URL else "local"}
 
 
 @app.get("/api/status")
@@ -247,7 +370,7 @@ def me(request: Request):
     user = request.session.get("user")
     if not user:
         raise HTTPException(401, "Faça login com sua Conta Google.")
-    return user
+    return {**user, "subscription": _effective_access(_ensure_user(user)["app_user_id"]), "trial_used": _trial_used_for_user(_ensure_user(user)["app_user_id"]), "trial_limit": TRIAL_VIDEO_LIMIT}
 
 
 @app.get("/auth/google")
@@ -289,7 +412,7 @@ def google_callback(request: Request, code: str, state: str):
     if BETA_ALLOWED_EMAILS and (user.get("email") or "").lower() not in BETA_ALLOWED_EMAILS:
         request.session.clear()
         return RedirectResponse(f"{FRONTEND_URL}/home.html?beta_denied=1")
-    request.session["user"] = user
+    request.session["user"] = _ensure_user(user)
 
     if flow == "youtube":
         request.session["youtube_access_token"] = access_token
@@ -667,7 +790,14 @@ def channel(request: Request):
     if not items:
         raise HTTPException(404, "Canal não encontrado.")
     x = items[0]
+    request.session["channel"] = {"id": x.get("id"), "title": x["snippet"]["title"]}
+    u = _app_user(request)
+    with _db() as con:
+        existing = con.execute("SELECT * FROM channels WHERE channel_id=?", (x.get("id"),)).fetchone()
+        if not existing:
+            con.execute("INSERT INTO channels(channel_id,owner_user_id,title,trial_used,created_at) VALUES(?,?,?,?,?)", (x.get("id"),u["app_user_id"],x["snippet"]["title"],0,_now_iso()))
     return {
+        "id": x.get("id"),
         "title": x["snippet"]["title"],
         "thumbnail": x["snippet"].get("thumbnails",{}).get("default",{}).get("url"),
         "subscriberCount": x["statistics"].get("subscriberCount","—"),
@@ -3197,6 +3327,7 @@ def download_job(job_id: int, request: Request):
 @app.post("/api/jobs")
 def create_job(body: JobCreate, request: Request):
     if not request.session.get("user"): raise HTTPException(401, "Faça login.")
+    _assert_can_process(request)
     if body.min_seconds > body.max_seconds: raise HTTPException(422, "Duração mínima não pode ser maior que a máxima.")
     if body.format not in {"short", "horizontal"}: raise HTTPException(422, "Formato automático inválido.")
     video_id, _ = _resolve_job_video(body)
@@ -3277,6 +3408,7 @@ def create_job(body: JobCreate, request: Request):
             raise HTTPException(409, detail={"code":"SOURCE_UPLOAD_REQUIRED","message":"A IA já encontrou os melhores momentos pelo link, mas este servidor não conseguiu obter os trechos do YouTube para renderizar os vídeos.","ai_analyzed":True,"youtube_url":youtube_url,"highlights":highlights})
         raise
 
+    _consume_trial(request, video_id)
     used_ai = "gemini" if any(h.get("gemini_model") for h in highlights) else ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")
     return {
         "created": new_jobs,
@@ -3445,6 +3577,90 @@ def privacy_page():
 @app.get("/data-deletion", include_in_schema=False)
 def data_deletion_page():
     return FileResponse(FRONTEND_DIR / "data-deletion.html", media_type="text/html")
+
+
+# --- Conta, cobrança e administração ---------------------------------------
+@app.get("/api/account/billing")
+def billing_account(request: Request):
+    u=_app_user(request); uid=u["app_user_id"]
+    with _db() as con:
+        payments=[dict(x) for x in con.execute("SELECT event_type,status,amount,received_at FROM payment_events WHERE user_id=? ORDER BY received_at DESC LIMIT 20",(uid,)).fetchall()]
+        contracts=[dict(x) for x in con.execute("SELECT plan,contract_version,accepted_at FROM contract_acceptances WHERE user_id=? ORDER BY accepted_at DESC",(uid,)).fetchall()]
+    return {"subscription":_effective_access(uid),"trial":{"used":_trial_used_for_user(uid),"limit":TRIAL_VIDEO_LIMIT},"payments":payments,"contracts":contracts,"plans":PLAN_CATALOG}
+
+class ContractAccept(BaseModel):
+    plan: str
+    contract_version: str = "2026-09-v1"
+    accepted: bool
+
+@app.post("/api/account/contract/accept")
+def accept_contract(body: ContractAccept, request: Request):
+    u=_app_user(request)
+    if not body.accepted: raise HTTPException(422,"É necessário aceitar o contrato para contratar um plano.")
+    if body.plan not in {"creator","pro","unlimited"}: raise HTTPException(422,"Plano inválido.")
+    ip=(request.client.host if request.client else "")
+    salt=os.getenv("SESSION_SECRET","change-me")
+    ip_hash=hashlib.sha256((salt+ip).encode()).hexdigest() if ip else None
+    with _db() as con:
+        con.execute("INSERT INTO contract_acceptances(id,user_id,plan,contract_version,accepted_at,ip_hash,user_agent) VALUES(?,?,?,?,?,?,?)",(str(uuid.uuid4()),u["app_user_id"],body.plan,body.contract_version,_now_iso(),ip_hash,(request.headers.get("user-agent") or "")[:500]))
+    return {"ok":True,"plan":body.plan,"contract_version":body.contract_version}
+
+@app.get("/api/admin/users")
+def admin_users(request: Request):
+    _require_master(request)
+    with _db() as con:
+        rows=con.execute("""SELECT u.id,u.email,u.name,u.role,u.created_at,u.last_login_at,s.plan,s.status,s.access_source,s.ends_at,s.last_payment_status FROM users u LEFT JOIN subscriptions s ON s.id=(SELECT id FROM subscriptions WHERE user_id=u.id ORDER BY updated_at DESC LIMIT 1) ORDER BY u.created_at DESC""").fetchall()
+    return [dict(r) for r in rows]
+
+class AdminAccess(BaseModel):
+    plan: str
+    access_source: str = "admin_comp"
+    ends_at: str | None = None
+    status: str = "active"
+
+@app.post("/api/admin/users/{user_id}/access")
+def admin_set_access(user_id: str, body: AdminAccess, request: Request):
+    _require_master(request)
+    if body.plan not in PLAN_CATALOG: raise HTTPException(422,"Plano inválido.")
+    if body.access_source in {"admin_comp","partner"} and not body.ends_at: raise HTTPException(422,"Cortesia/parceria precisa de data final.")
+    with _db() as con:
+        if not con.execute("SELECT 1 FROM users WHERE id=?",(user_id,)).fetchone(): raise HTTPException(404,"Usuário não encontrado.")
+        con.execute("INSERT INTO subscriptions(id,user_id,plan,access_source,status,starts_at,ends_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),user_id,body.plan,body.access_source,body.status,_now_iso(),body.ends_at,_now_iso()))
+    return {"ok":True}
+
+@app.get("/api/admin/summary")
+def admin_summary(request: Request):
+    _require_master(request)
+    with _db() as con:
+        users=con.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        failed=con.execute("SELECT COUNT(*) n FROM subscriptions WHERE status IN ('payment_failed','past_due')").fetchone()["n"]
+        comps=con.execute("SELECT COUNT(*) n FROM subscriptions WHERE access_source IN ('admin_comp','partner') AND status='active'").fetchone()["n"]
+    return {"users":users,"payment_attention":failed,"complimentary":comps}
+
+@app.post("/api/payments/mercadopago/webhook")
+async def mercado_pago_webhook(request: Request):
+    # Estrutura segura: não recebe/guarda PAN/CVV. A validação de assinatura do webhook
+    # deve ser habilitada junto com MERCADOPAGO_WEBHOOK_SECRET antes de produção.
+    if not os.getenv("MERCADOPAGO_WEBHOOK_SECRET"):
+        raise HTTPException(503, "Webhook Mercado Pago ainda não habilitado: configure e valide a assinatura antes da produção.")
+    # TODO v0.19.1: validar x-signature exatamente conforme a documentação vigente do Mercado Pago.
+    # Por segurança, não processamos eventos financeiros enquanto essa validação não estiver implementada.
+    raise HTTPException(501, "Validação de assinatura do Mercado Pago pendente; evento não processado.")
+    payload=await request.json()
+    event_id=str(payload.get("id") or payload.get("data",{}).get("id") or uuid.uuid4())
+    with _db() as con:
+        con.execute("INSERT OR IGNORE INTO payment_events(id,provider,provider_event_id,event_type,status,received_at,raw_json) VALUES(?,?,?,?,?,?,?)",(str(uuid.uuid4()),"mercado_pago",event_id,str(payload.get("type") or payload.get("action") or "unknown"),"received",_now_iso(),json.dumps(payload)[:20000]))
+    return {"ok":True}
+
+@app.get("/media/{media_path:path}")
+def protected_media(media_path: str, request: Request):
+    if not request.session.get("user"): raise HTTPException(401,"Faça login.")
+    target=(MEDIA_DIR/media_path).resolve()
+    if MEDIA_DIR.resolve() not in target.parents or not target.exists(): raise HTTPException(404,"Arquivo não encontrado.")
+    # Clips finais sempre exigem propriedade do job.
+    m=re.fullmatch(r"clips/clip-(\\d+)\\.mp4",media_path)
+    if m and not _owned_job(request,int(m.group(1))): raise HTTPException(404,"Arquivo não encontrado.")
+    return FileResponse(str(target))
 
 if FRONTEND_DIR.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
