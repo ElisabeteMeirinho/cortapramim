@@ -7,7 +7,7 @@ const PLATFORM_LOGOS={
 };
 let videos=[]; let currentFilter='all'; let currentUser=null; let youtubeConnected=false; let youtubeCaptionsReconnect=false; let socialStatus={instagram:{connected:false},tiktok:{connected:false}}; let jobsById={};
 const $=s=>document.querySelector(s); const $$=s=>document.querySelectorAll(s);
-const titles={dashboard:'O que vamos cortar hoje?',videos:'Seus vídeos. A IA escolhe os momentos.',studio:'Diz como quer. A IA corta.',approvals:'Só falta o seu OK.',schedule:'Publicar também pode ser automático.',settings:'Ensine seu estilo à IA.'};
+const titles={admin:'Administração',dashboard:'O que vamos cortar hoje?',videos:'Seus vídeos. A IA escolhe os momentos.',studio:'Diz como quer. A IA corta.',approvals:'Só falta o seu OK.',schedule:'Publicar também pode ser automático.',settings:'Ensine seu estilo à IA.'};
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2800)}
 function greeting(){const h=new Date().getHours();return h<12?'Bom dia':h<18?'Boa tarde':'Boa noite'}
 function showView(view){$$('.view').forEach(x=>x.classList.remove('active'));$(`#${view}`)?.classList.add('active');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===view));let title=titles[view]||'Corta Pra Mim';if(view==='dashboard'&&currentUser){const first=String(currentUser.name||currentUser.email||'').trim().split(/\s+/)[0];if(first)title=`${greeting()}, ${first}! 👋`}$('#pageTitle').textContent=title;window.scrollTo(0,0);syncProcessingSurface(view);if(view==='schedule')loadPublications()}
@@ -496,4 +496,17 @@ $('#generateGuided')?.addEventListener('click',async()=>{const start=+$('#guided
 setFormat('short');
 
 function showUpgradeModal(p={}){let m=document.getElementById('upgradeModal');if(!m){m=document.createElement('div');m.id='upgradeModal';m.className='connect-modal open';m.innerHTML=`<div class="connect-box"><button class="modal-close" onclick="this.closest('.connect-modal').remove()">×</button><p class="eyebrow">TESTE CONCLUÍDO</p><h2>Você usou seus 3 vídeos grátis ✂</h2><p class="muted">Escolha um plano para continuar processando. Seus projetos continuam na sua conta.</p><div style="display:grid;gap:9px;margin:18px 0"><a class="ghost" href="/billing.html">Creator · preço em validação</a><a class="primary" href="/billing.html">Pro · preço em validação</a><a class="ghost" href="/billing.html">Unlimited · R$ 149,90/mês</a></div><small>O teste não reinicia ao criar outra conta para o mesmo canal.</small></div>`;document.body.appendChild(m)}}
-(async()=>{try{const me=await api('/api/me');const ml=document.getElementById('masterLink');if(ml&&me.role==='master')ml.hidden=false}catch{}})();
+const ptPlan=v=>({trial:'Teste gratuito',creator:'Creator',pro:'Pro',unlimited:'Ilimitado',master:'Master'})[v]||v||'—';
+const ptStatus=v=>({trial:'Teste gratuito',active:'Ativo',payment_pending:'Pagamento pendente',payment_failed:'Pagamento recusado',past_due:'Pagamento em atraso',canceled:'Cancelado',expired:'Expirado'})[v]||v||'—';
+const ptSource=v=>({self_signup:'Cadastro pelo site',paid:'Assinatura',admin_comp:'Cortesia',partner:'Parceria',master:'Administrador'})[v]||v||'—';
+async function loadAdmin(){
+  const rows=document.getElementById('adminRows'); if(!rows)return;
+  try{
+    const [sum,users]=await Promise.all([api('/api/admin/summary'),api('/api/admin/users')]);
+    $('#adminUsersN').textContent=sum.users; $('#adminPayN').textContent=sum.payment_attention; $('#adminCompN').textContent=sum.complimentary;
+    rows.innerHTML=users.map(u=>{const master=u.role==='master';const plan=u.display_plan||ptPlan(u.plan),status=u.display_status||ptStatus(u.status),source=u.display_source||ptSource(u.access_source);return `<tr><td><b>${u.name||''}</b><br><small>${u.email||''}</small></td><td><span class="admin-pill">${plan}</span></td><td>${status}</td><td>${source}</td><td>${u.ends_at?new Date(u.ends_at).toLocaleDateString('pt-BR'):'—'}</td><td>${master?'<span class="master-badge">🛡 Master</span>':`<select id="ap-${u.id}"><option value="trial">Teste gratuito</option><option value="creator">Creator</option><option value="pro">Pro</option><option value="unlimited">Ilimitado</option></select> <input id="ad-${u.id}" type="date"> <button class="ghost" onclick="grantAdminAccess('${u.id}')">Dar cortesia</button>`}</td></tr>`}).join('');
+  }catch(e){rows.innerHTML=`<tr><td colspan="6">${e.message||'Não foi possível carregar o painel Master.'}</td></tr>`}
+}
+window.grantAdminAccess=async id=>{const plan=document.getElementById('ap-'+id)?.value,date=document.getElementById('ad-'+id)?.value;if(!date)return toast('Escolha a data final da cortesia.');try{await api('/api/admin/users/'+id+'/access',{method:'POST',body:JSON.stringify({plan,access_source:'admin_comp',ends_at:new Date(date+'T23:59:59Z').toISOString(),status:'active'})});toast('Cortesia atualizada ✓');loadAdmin()}catch(e){toast(e.message||'Não consegui atualizar a cortesia')}};
+$('#adminRefresh')?.addEventListener('click',loadAdmin);
+(async()=>{try{const me=await api('/api/me');const isMaster=me.role==='master';const ml=document.getElementById('masterLink');const mg=document.getElementById('masterNavGroup');if(ml)ml.hidden=!isMaster;if(mg)mg.hidden=!isMaster;if(isMaster){ml?.addEventListener('click',e=>{e.preventDefault();showView('admin');loadAdmin()});document.getElementById('masterNav')?.addEventListener('click',loadAdmin)}}catch{}})();

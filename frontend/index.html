@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=7.1" />
+  <link rel="stylesheet" href="styles.css?v=10.19.1" />
 </head>
 <body>
 <div class="noise"></div>
@@ -24,6 +24,7 @@
     <button class="nav" data-view="approvals">✓ <span>Aprovações</span><b id="approvalBadge">2</b></button>
     <button class="nav" data-view="schedule">◷ <span>Publicações</span></button>
     <button class="nav" data-view="settings">⚙ <span>Configurações</span></button>
+    <div id="masterNavGroup" class="master-nav-group" hidden><small>MASTER</small><button id="masterNav" class="nav" data-view="admin">🛡 <span>Administração</span></button></div>
   </nav>
   <div class="sidebar-bottom">
     <div class="meme-card"><small>MODO CORTA PRA MIM</small><strong>“Diretor, corta pra mim.”</strong><p>Espaço reservado para nosso easter egg sonoro 😏</p></div>
@@ -60,6 +61,12 @@
   <section class="dashboard-recent"><div class="section-head"><div><h3>Últimos cortes gerados</h3><p class="muted">Seus conteúdos mais recentes aparecem em Aprovações e Publicações.</p></div><button class="ghost" data-view="approvals">Ver aprovações →</button></div><div class="recent-placeholder panel"><span>✂</span><div><b>Seus cortes continuam exatamente onde já funcionam.</b><small>Esta área só resume o fluxo — a geração, edição e publicação não foram alteradas.</small></div><button class="primary" data-view="studio">Analisar conteúdo</button></div></section>
 </section>
 
+<section id="admin" class="view">
+  <div class="section-title"><div><p class="eyebrow">MASTER</p><h2>Administração</h2><p class="muted">Usuários, acessos, cortesias e pagamentos do Corta Pra Mim.</p></div><span class="master-badge">🛡 Administrador</span></div>
+  <div class="metrics admin-metrics"><article><span>Usuários</span><strong id="adminUsersN">—</strong><small>contas cadastradas</small></article><article><span>Pagamentos com atenção</span><strong id="adminPayN">—</strong><small>falha ou pendência</small></article><article><span>Cortesias / parcerias</span><strong id="adminCompN">—</strong><small>acessos ativos</small></article></div>
+  <section class="panel admin-panel"><div class="section-head"><div><small>USUÁRIOS E ACESSOS</small><h3>Gerenciar contas</h3></div><button id="adminRefresh" class="ghost" type="button">↻ Atualizar</button></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Usuário</th><th>Plano</th><th>Status</th><th>Origem</th><th>Fim</th><th>Ação Master</th></tr></thead><tbody id="adminRows"><tr><td colspan="6">Carregando…</td></tr></tbody></table></div></section>
+</section>
+
 <section id="videos" class="view">
   <div class="section-title"><div><p class="eyebrow">BIBLIOTECA</p><h2>Seus vídeos & lives</h2></div><button id="refreshVideos" class="ghost">↻ Atualizar</button></div>
   <div class="tabs"><button class="tab active" data-filter="all">Todos</button><button class="tab" data-filter="live">Lives</button><button class="tab" data-filter="video">Vídeos</button></div>
@@ -67,7 +74,7 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">ESTÚDIO IA <span class="version-chip">v10.16 · OPENAI + MULTIPLATAFORMA</span></p><h2>O que a IA deve fazer?</h2></div></div>
+  <div class="section-title"><div><p class="eyebrow">ESTÚDIO IA <span class="version-chip">v10.19.1 · OPENAI + GEMINI</span></p><h2>O que a IA deve fazer?</h2></div></div>
   <div class="studio-grid">
     <form id="jobForm" class="panel form-card">
       <label>Vídeo de origem<select id="sourceVideo"><option value="">Selecione um vídeo sincronizado</option></select></label>
@@ -130,7 +137,7 @@
 
 <section id="approvals" class="view"><div class="section-title"><div><p class="eyebrow">FILA DE CONTEÚDO</p><h2>Aprovações</h2></div></div><div id="jobList" class="job-list"></div></section>
 <section id="schedule" class="view">
-  <div class="section-title"><div><p class="eyebrow">PUBLICAÇÕES <span class="version-chip">v10.16 · OPENAI + MULTIPLATAFORMA</span></p><h2>Histórico de publicações</h2></div><button id="refreshPublications" class="ghost">↻ Atualizar</button></div>
+  <div class="section-title"><div><p class="eyebrow">PUBLICAÇÕES <span class="version-chip">v10.19.1 · OPENAI + GEMINI</span></p><h2>Histórico de publicações</h2></div><button id="refreshPublications" class="ghost">↻ Atualizar</button></div>
   <div class="publish-summary history-summary">
     <article class="panel"><small>PUBLICADOS / AGENDADOS</small><strong id="publishedCount">0</strong><span>no YouTube</span></article>
   </div>

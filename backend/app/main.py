@@ -175,14 +175,21 @@ def _trial_used_for_user(uid: str) -> int:
     return int(r["n"] or 0)
 
 def _assert_can_process(request: Request):
-    u=_app_user(request); access=_effective_access(u["app_user_id"])
+    u=_app_user(request)
+    # A conta Master administra/testa a plataforma e nunca consome a franquia de teste.
+    if u.get("role") == "master":
+        return
+    access=_effective_access(u["app_user_id"])
     if access.get("effective_plan","trial")!="trial": return
     used=_trial_used_for_user(u["app_user_id"])
     if used >= TRIAL_VIDEO_LIMIT:
         raise HTTPException(402, detail={"code":"PLAN_REQUIRED","message":"Seus 3 vídeos gratuitos já foram utilizados. Escolha um plano para continuar.","trial_used":used,"trial_limit":TRIAL_VIDEO_LIMIT})
 
 def _consume_trial(request: Request, video_id: str):
-    u=_app_user(request); access=_effective_access(u["app_user_id"])
+    u=_app_user(request)
+    if u.get("role") == "master":
+        return
+    access=_effective_access(u["app_user_id"])
     if access.get("effective_plan","trial")!="trial": return
     # Sem channel_id ainda, usamos um identificador do canal conectado quando disponível.
     channel=request.session.get("channel") or {}
@@ -349,7 +356,7 @@ def _fetch_google_user(access_token: str):
 
 @app.get("/api/health")
 def health():
-    return {"name":"Corta Pra Mim API","status":"ok","version":"0.19.0-beta","environment":"render" if RENDER_URL else "local"}
+    return {"name":"Corta Pra Mim API","status":"ok","version":"0.19.1-beta","environment":"render" if RENDER_URL else "local"}
 
 
 @app.get("/api/status")
@@ -370,7 +377,12 @@ def me(request: Request):
     user = request.session.get("user")
     if not user:
         raise HTTPException(401, "Faça login com sua Conta Google.")
-    return {**user, "subscription": _effective_access(_ensure_user(user)["app_user_id"]), "trial_used": _trial_used_for_user(_ensure_user(user)["app_user_id"]), "trial_limit": TRIAL_VIDEO_LIMIT}
+    app_user = _ensure_user(user)
+    uid = app_user["app_user_id"]
+    subscription = _effective_access(uid)
+    if app_user.get("role") == "master":
+        subscription = {**subscription, "display_plan": "Master", "display_status": "Ativo", "display_source": "Administrador"}
+    return {**app_user, "subscription": subscription, "trial_used": 0 if app_user.get("role") == "master" else _trial_used_for_user(uid), "trial_limit": TRIAL_VIDEO_LIMIT}
 
 
 @app.get("/auth/google")
@@ -2923,36 +2935,48 @@ def _gemini_api_key() -> str:
 
 
 def _ai_highlights(body: JobCreate, request: Request | None = None):
-    # Para vídeos do YouTube, Gemini é o caminho mais robusto de descoberta porque
-    # consegue analisar áudio + imagem pelo link sem depender de captions. OpenAI
-    # continua sendo usado para transcrever os trechos finais e para fluxos com VTT.
-    default_provider = "gemini" if _gemini_api_key() else ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")
-    provider = (os.getenv("AI_PROVIDER") or default_provider).strip().lower()
-    if provider == "openai":
+    """Descoberta resiliente com OpenAI + Gemini.
+
+    Preferência padrão: OpenAI quando há OPENAI_API_KEY e uma transcrição/caption
+    utilizável; Gemini entra automaticamente se a OpenAI não puder iniciar ou ficar
+    indisponível. Se Gemini for escolhido primeiro e falhar, OpenAI é tentada como
+    contingência. AI_PROVIDER pode forçar apenas a ordem (openai/gemini), não elimina
+    o segundo provedor quando ele estiver configurado.
+    """
+    has_openai = bool((os.getenv("OPENAI_API_KEY") or "").strip())
+    has_gemini = bool(_gemini_api_key())
+    if not has_openai and not has_gemini:
+        raise HTTPException(503, detail={
+            "code": "AI_PROVIDER_REQUIRED",
+            "message": "Configure OPENAI_API_KEY e/ou GEMINI_API_KEY para ativar a análise do Corta Pra Mim."
+        })
+
+    preferred = (os.getenv("AI_PROVIDER") or ("openai" if has_openai else "gemini")).strip().lower()
+    order = [preferred, "gemini" if preferred == "openai" else "openai"]
+    errors = []
+    for provider in order:
+        if provider == "openai" and not has_openai:
+            continue
+        if provider == "gemini" and not has_gemini:
+            continue
         try:
-            return _openai_highlights(body, request)
+            if provider == "openai":
+                print("[ai] Descoberta: tentando OpenAI.")
+                return _openai_highlights(body, request)
+            print("[ai] Descoberta: tentando Gemini.")
+            return _gemini_highlights(body)
         except HTTPException as exc:
-            # Se a descoberta por transcrição não puder começar (sem captions ou token
-            # antigo), o Gemini ainda consegue analisar áudio+imagem diretamente pelo
-            # link do YouTube. A legenda do corte final será transcrita depois, apenas
-            # para os trechos vencedores.
-            detail = exc.detail if isinstance(exc.detail, dict) else {}
-            recoverable = exc.status_code in {409, 422} and (
-                exc.status_code == 422 or detail.get("code") == "YOUTUBE_RECONNECT_REQUIRED"
-            )
-            if recoverable and _gemini_api_key():
-                print(f"[ai] OpenAI sem transcrição de descoberta; fallback Gemini: {exc.detail}")
-                return _gemini_highlights(body)
-            if recoverable:
-                print("[ai] Sem captions e sem GEMINI_API_KEY/GOOGLE_API_KEY no servidor.")
-                raise HTTPException(503, detail={
-                    "code": "VIDEO_ANALYSIS_PROVIDER_REQUIRED",
-                    "message": "Este vídeo não disponibilizou uma transcrição utilizável. Para analisar áudio e imagem diretamente pelo link, configure GEMINI_API_KEY no Render. Depois disso, o Corta Pra Mim continua automaticamente sem depender das legendas do YouTube.",
-                    "captions_available": False,
-                    "required_env": "GEMINI_API_KEY",
-                })
-            raise
-    return _gemini_highlights(body)
+            errors.append({"provider": provider, "status": exc.status_code, "detail": exc.detail})
+            print(f"[ai] {provider} indisponível/falhou; tentando contingência: {exc.detail}")
+        except Exception as exc:
+            errors.append({"provider": provider, "status": 500, "detail": str(exc)[:500]})
+            print(f"[ai] {provider} falhou; tentando contingência: {exc}")
+
+    raise HTTPException(502, detail={
+        "code": "AI_PROVIDERS_FAILED",
+        "message": "OpenAI e Gemini não conseguiram concluir a análise deste vídeo.",
+        "providers": errors,
+    })
 
 def _gemini_highlights(body: JobCreate):
     api_key = _gemini_api_key()
@@ -3610,7 +3634,13 @@ def admin_users(request: Request):
     _require_master(request)
     with _db() as con:
         rows=con.execute("""SELECT u.id,u.email,u.name,u.role,u.created_at,u.last_login_at,s.plan,s.status,s.access_source,s.ends_at,s.last_payment_status FROM users u LEFT JOIN subscriptions s ON s.id=(SELECT id FROM subscriptions WHERE user_id=u.id ORDER BY updated_at DESC LIMIT 1) ORDER BY u.created_at DESC""").fetchall()
-    return [dict(r) for r in rows]
+    result=[]
+    for r in rows:
+        item=dict(r)
+        if item.get("role") == "master":
+            item.update({"display_plan":"Master","display_status":"Ativo","display_source":"Administrador"})
+        result.append(item)
+    return result
 
 class AdminAccess(BaseModel):
     plan: str
