@@ -26,7 +26,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-app = FastAPI(title="Corta Pra Mim API", version="0.18.6-beta")
+app = FastAPI(title="Corta Pra Mim API", version="0.18.7-beta")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
 PRODUCTION = os.getenv("RENDER", "false").lower() == "true" or os.getenv("APP_ENV", "").lower() == "production"
@@ -2787,8 +2787,17 @@ def _openai_highlights(body: JobCreate, request: Request | None = None):
     return youtube_url, finalists
 
 
+def _gemini_api_key() -> str:
+    # Aceita o nome usado pelo Corta Pra Mim e o alias comum do Google AI Studio.
+    return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+
+
 def _ai_highlights(body: JobCreate, request: Request | None = None):
-    provider = (os.getenv("AI_PROVIDER") or ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")).strip().lower()
+    # Para vídeos do YouTube, Gemini é o caminho mais robusto de descoberta porque
+    # consegue analisar áudio + imagem pelo link sem depender de captions. OpenAI
+    # continua sendo usado para transcrever os trechos finais e para fluxos com VTT.
+    default_provider = "gemini" if _gemini_api_key() else ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")
+    provider = (os.getenv("AI_PROVIDER") or default_provider).strip().lower()
     if provider == "openai":
         try:
             return _openai_highlights(body, request)
@@ -2801,16 +2810,24 @@ def _ai_highlights(body: JobCreate, request: Request | None = None):
             recoverable = exc.status_code in {409, 422} and (
                 exc.status_code == 422 or detail.get("code") == "YOUTUBE_RECONNECT_REQUIRED"
             )
-            if recoverable and os.getenv("GEMINI_API_KEY"):
+            if recoverable and _gemini_api_key():
                 print(f"[ai] OpenAI sem transcrição de descoberta; fallback Gemini: {exc.detail}")
                 return _gemini_highlights(body)
+            if recoverable:
+                print("[ai] Sem captions e sem GEMINI_API_KEY/GOOGLE_API_KEY no servidor.")
+                raise HTTPException(503, detail={
+                    "code": "VIDEO_ANALYSIS_PROVIDER_REQUIRED",
+                    "message": "Este vídeo não disponibilizou uma transcrição utilizável. Para analisar áudio e imagem diretamente pelo link, configure GEMINI_API_KEY no Render. Depois disso, o Corta Pra Mim continua automaticamente sem depender das legendas do YouTube.",
+                    "captions_available": False,
+                    "required_env": "GEMINI_API_KEY",
+                })
             raise
     return _gemini_highlights(body)
 
 def _gemini_highlights(body: JobCreate):
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = _gemini_api_key()
     if not api_key:
-        raise HTTPException(503, "Configure GEMINI_API_KEY para ativar a IA do Corta Pra Mim.")
+        raise HTTPException(503, "Configure GEMINI_API_KEY no Render para ativar a análise de áudio + imagem do Corta Pra Mim.")
 
     # O modelo principal pode ser trocado pelo .env. Se ele estiver sobrecarregado,
     # o Corta Pra Mim tenta novamente e depois troca automaticamente de modelo.
