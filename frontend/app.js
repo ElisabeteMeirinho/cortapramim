@@ -129,7 +129,7 @@ function updateProcessingUI(elapsed){
   steps.forEach((x,i)=>{x.classList.toggle('done',i<active);x.classList.toggle('active',i===active);const st=x.querySelector('strong');if(st)st.textContent=i<active?'✓ Concluído':i===active?'Em andamento…':'Aguardando…'});
   if($('#processingBar'))$('#processingBar').style.width=`${pct}%`;if($('#processingPercent'))$('#processingPercent').textContent=`${pct}%`;
   const mm=String(Math.floor(elapsed/60)).padStart(2,'0'),ss=String(elapsed%60).padStart(2,'0');if($('#processingElapsed'))$('#processingElapsed').textContent=`${mm}:${ss}`;
-  if($('#processingEta'))$('#processingEta').textContent=elapsed<45?'Tempo estimado: alguns minutos':elapsed<150?'A IA continua trabalhando…':'Vídeos longos podem levar um pouco mais';
+  if($('#processingEta'))$('#processingEta').textContent=elapsed<45?'Preparando a análise…':elapsed<150?'IA analisando conteúdo e transcrição…':elapsed<420?'Tentando as rotas alternativas automaticamente…':'Vídeos longos podem levar mais tempo; você pode continuar usando o painel.';
   if($('#processingDockMeta'))$('#processingDockMeta').textContent=`Em andamento · ${pct}% · ${mm}:${ss}`;
 }
 function openProcessing(){
@@ -224,7 +224,7 @@ $('#jobForm')?.addEventListener('submit',async e=>{
   if(payload.min_seconds>payload.max_seconds){toast('A duração mínima não pode ser maior que a máxima');return}
   const btn=$('#createCutsBtn');
   if(btn){btn.disabled=true;btn.textContent='🤖 IA analisando o vídeo…'}
-  setCreateState('', 'O Gemini está analisando o link público do vídeo, áudio e imagem para encontrar os melhores momentos. Isso pode levar alguns minutos.');
+  setCreateState('', 'Analisando o vídeo com OpenAI + Gemini. Se a legenda do YouTube não estiver disponível, tentaremos transcrever o áudio automaticamente.');
   openProcessing();
   // Garante que o overlay seja pintado pelo navegador antes da chamada longa ao backend.
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));

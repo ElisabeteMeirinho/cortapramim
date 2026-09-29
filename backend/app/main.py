@@ -28,7 +28,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-app = FastAPI(title="Corta Pra Mim API", version="0.19.0-beta")
+app = FastAPI(title="Corta Pra Mim API", version="0.19.3-beta")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
 PRODUCTION = os.getenv("RENDER", "false").lower() == "true" or os.getenv("APP_ENV", "").lower() == "production"
@@ -2240,6 +2240,71 @@ def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: floa
             pass
 
 
+
+def _download_youtube_audio_for_transcription(video_id: str) -> Path | None:
+    """Obtém uma cópia de áudio leve para descoberta editorial pela OpenAI.
+
+    Só é usada quando a API oficial de captions não entrega texto. Mantemos o arquivo
+    em cache durante a vida da instância para que um retry não consulte o YouTube de novo.
+    """
+    cached = [x for x in SOURCE_DIR.glob(f"{video_id}.discovery-audio.*") if x.is_file() and x.stat().st_size > 10_000]
+    if cached:
+        return cached[0]
+    url = _youtube_public_url(video_id)
+    output = str(SOURCE_DIR / f"{video_id}.discovery-audio.%(ext)s")
+    common = [
+        sys.executable, "-m", "yt_dlp", "--no-playlist", "--force-ipv4",
+        "--js-runtimes", "node", "--remote-components", "ejs:github",
+        "-f", "bestaudio[abr<=96]/bestaudio/best[height<=360]",
+        "--extract-audio", "--audio-format", "mp3", "--audio-quality", "7",
+        "-o", output,
+    ]
+    attempts = []
+    if os.getenv("POT_PROVIDER_URL"):
+        attempts.append(_pot_yt_args("mweb"))
+    attempts += [
+        ["--extractor-args", "youtube:player_client=web_safari"],
+        ["--extractor-args", "youtube:player_client=android"],
+        ["--extractor-args", "youtube:player_client=web"],
+    ]
+    diagnostics=[]
+    for extra in attempts:
+        try:
+            proc=subprocess.run(common+extra+[url], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", check=False, timeout=900)
+            if proc.stderr: diagnostics.append(proc.stderr[-1200:])
+        except Exception as exc:
+            diagnostics.append(str(exc))
+        cached=[x for x in SOURCE_DIR.glob(f"{video_id}.discovery-audio.*") if x.is_file() and x.stat().st_size > 10_000]
+        if cached:
+            print(f"[transcribe-discovery] Áudio obtido para {video_id}: {cached[0].name}")
+            return cached[0]
+    if diagnostics:
+        print(f"[transcribe-discovery] Não consegui obter áudio de {video_id}: {diagnostics[-1]}")
+    return None
+
+
+def _openai_transcribe_discovery(video_id: str) -> list[dict]:
+    """Transcreve o vídeo em blocos para permitir descoberta sem captions do YouTube."""
+    source=_download_youtube_audio_for_transcription(video_id)
+    if not source:
+        return []
+    total=_duration_seconds(source)
+    if total <= 0:
+        return []
+    chunk_seconds=max(300, min(1200, int(os.getenv("OPENAI_DISCOVERY_CHUNK_SECONDS", "900"))))
+    result=[]
+    offset=0.0
+    while offset < total:
+        duration=min(float(chunk_seconds), total-offset)
+        chunk=_openai_transcribe_interval(source, offset, duration)
+        for x in chunk:
+            result.append({"start": offset+float(x["start"]), "end": offset+float(x["end"]), "text": x["text"]})
+        offset += duration
+    if result:
+        print(f"[transcribe-discovery] OpenAI transcreveu {video_id}: {len(result)} segmentos em {math.ceil(total/chunk_seconds)} bloco(s).")
+    return result
+
 def _subtitles_for_interval(subtitles: list[dict], start: float, end: float) -> list[dict]:
     selected = []
     for item in subtitles or []:
@@ -2926,7 +2991,13 @@ def _openai_highlights(body: JobCreate, request: Request | None = None):
     video_id, youtube_url = _resolve_job_video(body)
     subtitles = _youtube_auto_subtitles(video_id, request)
     if not subtitles:
-        raise HTTPException(422, "Não consegui obter a legenda/transcrição deste vídeo no YouTube. Tente novamente; se o vídeo realmente não tiver legendas, use o modo guiado.")
+        print(f"[ai] OpenAI: captions indisponíveis para {video_id}; tentando áudio + transcrição.")
+        subtitles = _openai_transcribe_discovery(video_id)
+    if not subtitles:
+        raise HTTPException(502, detail={
+            "code": "TRANSCRIPT_SOURCE_UNAVAILABLE",
+            "message": "A OpenAI não conseguiu obter texto deste vídeo: a legenda oficial não pôde ser baixada e o servidor também não conseguiu obter o áudio para transcrição.",
+        })
     candidates = _openai_text_candidates(body, subtitles)
     if not candidates:
         raise HTTPException(502, "A OpenAI leu a transcrição, mas não encontrou candidatos válidos dentro da duração escolhida.")
@@ -2983,7 +3054,7 @@ def _ai_highlights(body: JobCreate, request: Request | None = None):
 
     raise HTTPException(502, detail={
         "code": "AI_PROVIDERS_FAILED",
-        "message": "OpenAI e Gemini não conseguiram concluir a análise deste vídeo.",
+        "message": "As duas rotas de IA foram tentadas, mas nenhuma conseguiu concluir agora. A OpenAI tentou legenda e transcrição de áudio; o Gemini também foi acionado como contingência. Você pode tentar novamente sem alterar o projeto.",
         "providers": errors,
     })
 
