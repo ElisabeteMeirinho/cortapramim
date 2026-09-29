@@ -2785,18 +2785,24 @@ def _openai_visual_rank(body: JobCreate, video_id: str, candidates: list[dict], 
         "Para Shorts 9:16, estime action_crop_x (0 esquerda, 1 direita), creator_box x/y/w/h se houver facecam e uma focus_sequence simples relativa ao início do corte. "
         "Nesta etapa NÃO escreva o título/descrição final de publicação: apenas selecione e compreenda o acontecimento. Não altere start/end. Retorne SOMENTE JSON válido com highlights contendo candidate_id, score, reason, action_crop_x, creator_crop_x, creator_box e focus_sequence."
     )}]
+    # Em produção, não consulte/baixe o mesmo vídeo repetidamente apenas para o ranking.
+    # Isso reduz drasticamente chamadas yt-dlp no Render e evita transformar uma etapa
+    # editorial opcional em causa de 429. A verificação visual por mídia pode ser
+    # reativada explicitamente em ambiente controlado.
+    visual_media_enabled = os.getenv("OPENAI_VISUAL_MEDIA_VERIFY", "false").strip().lower() in {"1","true","yes","on"}
     temp_clips = []
     for i, h in enumerate(verify):
         a, b = h["start"], h["end"]
         transcript = " ".join(x["text"] for x in _subtitles_for_interval(subtitles, a, b))[:5000]
         content.append({"type": "input_text", "text": f"CANDIDATO {i}: {_clock(a)} → {_clock(b)} | score inicial {h['score']} | {h['title']} | {h['reason']} | fala: {transcript}"})
-        try:
-            clip = _download_youtube_section(video_id, a, b, 900000 + i)
-            temp_clips.append(clip)
-            for data_url in _extract_candidate_frames(clip, f"{video_id}-{i}"):
-                content.append({"type": "input_image", "image_url": data_url, "detail": "low"})
-        except Exception:
-            pass
+        if visual_media_enabled:
+            try:
+                clip = _download_youtube_section(video_id, a, b, 900000 + i)
+                temp_clips.append(clip)
+                for data_url in _extract_candidate_frames(clip, f"{video_id}-{i}"):
+                    content.append({"type": "input_image", "image_url": data_url, "detail": "low"})
+            except Exception as exc:
+                print(f"[openai-rank] verificação visual opcional ignorada: {str(exc)[:180]}")
     try:
         data = _openai_post({"model": model, "input": [{"role": "user", "content": content}], "max_output_tokens": 7000}, timeout=240)
         parsed = _extract_json(_openai_response_text(data))
@@ -2879,10 +2885,13 @@ def _openai_finalize_metadata(body: JobCreate, video_id: str, finalists: list[di
         )}]
         clip = None
         try:
-            clip = _download_youtube_section(video_id, a, b, 980000 + idx)
-            # Mais amostras do vencedor final que no ranking: começo, desenvolvimento e desfecho.
-            for data_url in _extract_candidate_frames(clip, f"final-{video_id}-{idx}", count=6):
-                content.append({"type":"input_image","image_url":data_url,"detail":"low"})
+            # O texto final não deve provocar um SEGUNDO download do YouTube. Por padrão
+            # usa a transcrição/contexto já obtidos. Em ambiente controlado, a inspeção
+            # visual pode ser ligada com OPENAI_FINAL_MEDIA_VERIFY=true.
+            if os.getenv("OPENAI_FINAL_MEDIA_VERIFY", "false").strip().lower() in {"1","true","yes","on"}:
+                clip = _download_youtube_section(video_id, a, b, 980000 + idx)
+                for data_url in _extract_candidate_frames(clip, f"final-{video_id}-{idx}", count=6):
+                    content.append({"type":"input_image","image_url":data_url,"detail":"low"})
             data = _openai_post({"model":model,"input":[{"role":"user","content":content}],"max_output_tokens":1800}, timeout=180)
             parsed = _extract_json(_openai_response_text(data))
             if isinstance(parsed, dict):
