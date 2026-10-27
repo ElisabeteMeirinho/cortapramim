@@ -109,3 +109,15 @@ body.landing-body{overflow-x:hidden}.landing{margin:0;max-width:none;padding:0 5
 .studio-grid-revised.guided-active{display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,.9fr);max-width:none}
 .studio-grid-revised.guided-active>.preview-card{display:block}
 @media(max-width:1050px){.studio-grid-revised.guided-active{grid-template-columns:1fr}}
+
+/* v10.19.6 — verde oficial e editor amplo */
+#studio .studio-grid-revised.guided-active{grid-template-columns:minmax(0,1fr);max-width:1140px}
+#studio .studio-grid-revised.guided-active>.preview-card{display:block;width:100%;margin-top:16px}
+#studio .source-choice.active,#studio .mode-btn.active{border-color:#68954f;box-shadow:inset 0 0 0 1px #68954f}
+#studio .studio-step-heading>span,#studio .primary,#studio .primary.big{background:#68954f;color:white}
+#studio .primary:hover{background:#78a65d}
+#studio .cover-options label:has(input:checked){border-color:#68954f;background:#142519}
+#studio .fallback-details{border:1px solid #344536;border-radius:9px;padding:12px 14px;margin-top:14px}
+#studio .fallback-details summary{cursor:pointer;color:#a8bd9b;font-size:12px;font-weight:700}
+#studio .fallback-details .auto-source{border:0;padding:6px 0}
+#studio .fallback-details[hidden],#studio .studio-source-detail[hidden],#studio .inline-guided[hidden]{display:none!important}
