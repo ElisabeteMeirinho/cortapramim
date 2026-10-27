@@ -209,6 +209,7 @@ function applyAutoFormatPreset(){
   }
 }
 $('#autoFormat')?.addEventListener('change',applyAutoFormatPreset);
+document.querySelectorAll('input[name="coverType"]').forEach(el=>el.addEventListener('change',()=>{const box=document.querySelector('#thumbnail');if(box)box.checked=document.querySelector('input[name="coverType"]:checked')?.value==='ai';}));
 $('#jobForm')?.addEventListener('submit',async e=>{
   e.preventDefault();
   if(cutMode==='guided'){
