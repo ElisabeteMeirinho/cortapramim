@@ -82,8 +82,22 @@
         <button type="button" class="source-choice" id="sourceFileChoice" aria-pressed="false"><b>↑ &nbsp; Enviar arquivo</b><small>MP4 ou MOV do computador</small></button>
         <button type="button" class="source-choice active" id="sourceYoutubeChoice" aria-pressed="true"><b>🔗 &nbsp; Link do YouTube</b><small>Cole o endereço do vídeo</small></button>
       </div>
-      <div id="standaloneFilePanel" class="studio-source-detail" hidden><label>Escolher arquivo<input id="standaloneFile" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label><p class="studio-note">O envio independente será habilitado quando a API de upload e o armazenamento estiverem prontos. Este seletor não consome créditos de IA.</p></div>
-      <div id="youtubeSourcePanel" class="studio-source-detail"><label>URL do vídeo<input id="publicYoutubeUrl" type="url" placeholder="https://www.youtube.com/watch?v=..."></label><button id="usePublicLinkBtn" class="ghost" type="button">Usar este link</button><div id="publicLinkStatus" class="create-status" hidden></div><details class="synced-video"><summary>Ou escolher vídeo do canal conectado</summary><label>Vídeo sincronizado<select id="sourceVideo"><option value="">Selecione um vídeo sincronizado</option></select></label></details></div>
+      <div id="standaloneFilePanel" class="studio-source-detail" hidden>
+        <label for="standaloneFile">Escolher arquivo</label>
+        <input id="standaloneFile" class="visually-hidden-input" type="file" accept="video/mp4,video/quicktime,.mp4,.mov">
+        <div class="studio-media-field" id="studioFileField">
+          <button type="button" id="chooseStudioFile" class="studio-file-pick" aria-label="Escolher vídeo MP4 ou MOV"><span class="studio-field-icon" aria-hidden="true">▤</span><span class="studio-field-copy"><strong id="studioFileName">Clique para escolher um vídeo</strong><small id="studioFileSize">MP4 ou MOV</small></span></button>
+          <button type="button" id="clearStudioFile" class="studio-clear-file" aria-label="Remover arquivo selecionado" hidden>×</button>
+        </div>
+        <p class="studio-note">O upload independente ainda depende da API e do armazenamento. Selecionar um arquivo não consome créditos de IA.</p>
+      </div>
+      <div id="youtubeSourcePanel" class="studio-source-detail">
+        <label for="publicYoutubeUrl">URL do vídeo</label>
+        <div class="studio-media-field studio-url-field"><span class="studio-field-icon" aria-hidden="true">♧</span><input id="publicYoutubeUrl" type="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="url"></div>
+        <p class="studio-source-help">ⓘ &nbsp; Use qualquer vídeo público, mesmo que não pertença ao canal conectado.<br>A captura depende das permissões e do acesso ao vídeo.</p>
+        <button id="usePublicLinkBtn" class="ghost" type="button">Usar este link</button><div id="publicLinkStatus" class="create-status" hidden></div>
+        <details class="synced-video"><summary>Ou escolher vídeo do canal conectado</summary><label>Vídeo sincronizado<select id="sourceVideo"><option value="">Selecione um vídeo sincronizado</option></select></label></details>
+      </div>
       <div class="studio-step-heading second"><span>2</span><div><b>O que deseja fazer?</b><small>Escolha como deseja processar o vídeo.</small></div></div>
       <div class="cut-mode"><div class="mode-buttons"><button type="button" class="mode-btn" data-cut-mode="guided">✂ Cortar vídeo<small>Eu escolho o trecho manualmente.</small></button><button type="button" class="mode-btn active" data-cut-mode="auto">✦ Criar cortes com IA<small>A IA encontra os melhores momentos.</small></button></div><small id="modeHint">A IA cria os cortes automaticamente usando suas preferências.</small></div>
       <button id="openGuidedEditor" class="guided-open" type="button" hidden>✂ Abrir editor de corte guiado</button>

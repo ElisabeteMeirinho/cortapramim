@@ -125,7 +125,17 @@ function setStudioSource(kind){
 }
 $('#sourceFileChoice')?.addEventListener('click',()=>setStudioSource('file'));
 $('#sourceYoutubeChoice')?.addEventListener('click',()=>setStudioSource('youtube'));
-$('#standaloneFile')?.addEventListener('change',e=>{const file=e.target.files?.[0];if(file)toast('Arquivo selecionado. O upload independente ainda não está disponível.');});
+function refreshStudioFile(){
+  const file=$('#standaloneFile')?.files?.[0];
+  $('#studioFileName').textContent=file?.name||'Clique para escolher um vídeo';
+  $('#studioFileSize').textContent=file?`${(file.size/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})} MB`:'MP4 ou MOV';
+  $('#clearStudioFile').hidden=!file;
+  $('#studioFileField')?.classList.toggle('has-file',!!file);
+}
+$('#chooseStudioFile')?.addEventListener('click',()=>$('#standaloneFile')?.click());
+$('#clearStudioFile')?.addEventListener('click',()=>{const input=$('#standaloneFile');if(input)input.value='';refreshStudioFile()});
+$('#standaloneFile')?.addEventListener('change',()=>{refreshStudioFile();if($('#standaloneFile')?.files?.[0])toast('Arquivo selecionado. O upload independente ainda não está disponível.');});
+refreshStudioFile();
 
 $('#publicYoutubeUrl')?.addEventListener('change',()=>{if($('#publicYoutubeUrl').value.trim())applyPublicYoutubeLink(false)});
 $('#sourceVideo')?.addEventListener('change',()=>{if($('#sourceVideo').value&&!$('#sourceVideo').selectedOptions[0]?.dataset.publicLink){if($('#publicYoutubeUrl'))$('#publicYoutubeUrl').value='';setPublicLinkState('','')}});
