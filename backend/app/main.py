@@ -214,6 +214,18 @@ class GuidedJobCreate(BaseModel):
     creator_box: dict | None = None
     focus_sequence: list[dict] = Field(default_factory=list)
     layout_mode: str = "auto"
+    overlay_text: str = Field(default="", max_length=140)
+    overlay_position: str = "top"
+    subtitle_text: str = Field(default="", max_length=250)
+    brightness: float = Field(default=0, ge=-0.15, le=0.15)
+    contrast: float = Field(default=1, ge=0.7, le=1.3)
+    saturation: float = Field(default=1, ge=0, le=2)
+    volume: float = Field(default=1, ge=0, le=2)
+    mute_audio: bool = False
+    post_title: str = Field(default="", max_length=100)
+    post_description: str = Field(default="", max_length=5000)
+    hashtags: str = Field(default="", max_length=500)
+    target_platforms: list[str] = Field(default_factory=lambda: ["youtube"])
 
 class GuidedPreviewCreate(BaseModel):
     video_id: str
@@ -2412,8 +2424,8 @@ def _wrap_caption_text(text: str, max_chars: int = 30, max_lines: int = 2) -> st
     return r"\N".join(lines[:max_lines])
 
 
-def _write_ass_subtitles(job_id: int, subtitles: list[dict] | None, clip_start: float, clip_seconds: float, caption_preset: str = "clean", safe_zone: str = "all") -> Path | None:
-    if not subtitles:
+def _write_ass_subtitles(job_id: int, subtitles: list[dict] | None, clip_start: float, clip_seconds: float, caption_preset: str = "clean", safe_zone: str = "all", overlay_text: str = "", overlay_position: str = "top") -> Path | None:
+    if not subtitles and not str(overlay_text or "").strip():
         return None
     events = []
     clip_end = clip_start + clip_seconds
@@ -2433,6 +2445,13 @@ def _write_ass_subtitles(job_id: int, subtitles: list[dict] | None, clip_start: 
         clean = text.replace("\n", " ").replace("\r", " ").replace("{", "(").replace("}", ")")
         clean = _wrap_caption_text(clean, 34, 2)
         events.append(f"Dialogue: 0,{_ass_time(rel_start)},{_ass_time(rel_end)},Default,,0,0,0,,{clean}")
+    title = re.sub(r"\\s+", " ", str(overlay_text or "")).strip()
+    if title:
+        title = re.sub(r"[{}\\\\]", "", title).replace(",", "，")
+        title = _wrap_caption_text(title, 26, 2)
+        align = {"top": r"\an8", "center": r"\an5", "bottom": r"\an2"}.get(overlay_position, r"\an8")
+        title_tag = "{" + align + r"\fs68\bord3\shad1" + "}"
+        events.append("Dialogue: 1," + _ass_time(0) + "," + _ass_time(clip_seconds) + ",Default,,0,0,0,," + title_tag + title)
     if not events:
         return None
     path = CLIP_DIR / f"clip-{job_id}.ass"
@@ -2463,72 +2482,99 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
     return path
 
 
-def _make_clip(source: Path, job_id: int, start: float, seconds: float, crop_x: float | None = None, output_format: str = "short", subtitles: list[dict] | None = None, focus_sequence: list[dict] | None = None, creator_crop_x: float | None = None, creator_box: dict | None = None, layout_mode: str = "auto", caption_preset: str = "clean", safe_zone: str = "all") -> Path:
+def _make_clip(
+    source: Path, job_id: int, start: float, seconds: float,
+    crop_x: float | None = None, output_format: str = "short",
+    subtitles: list[dict] | None = None, focus_sequence: list[dict] | None = None,
+    creator_crop_x: float | None = None, creator_box: dict | None = None,
+    layout_mode: str = "auto", caption_preset: str = "clean", safe_zone: str = "all",
+    overlay_text: str = "", overlay_position: str = "top",
+    brightness: float = 0, contrast: float = 1, saturation: float = 1,
+    volume: float = 1, mute_audio: bool = False,
+) -> Path:
     output = CLIP_DIR / f"clip-{job_id}.mp4"
-    ass_path = _write_ass_subtitles(job_id, subtitles, start, seconds, caption_preset, safe_zone)
+    ass_path = _write_ass_subtitles(job_id, subtitles, start, seconds, caption_preset, safe_zone, overlay_text, overlay_position)
+    action_x = max(0.08, min(0.92, float(crop_x if crop_x is not None else 0.5)))
+    brightness = max(-0.15, min(0.15, float(brightness)))
+    contrast = max(0.7, min(1.3, float(contrast)))
+    saturation = max(0.0, min(2.0, float(saturation)))
+    volume = max(0.0, min(2.0, float(volume)))
+    grade = f"eq=brightness={brightness:.4f}:contrast={contrast:.4f}:saturation={saturation:.4f}"
 
     if output_format == "horizontal":
-        vf = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
-        if ass_path:
-            vf = f"{vf},ass={ass_path.name}"
-        cmd = ["ffmpeg","-y","-ss",str(round(start,2)),"-i",str(source),"-t",str(round(seconds,2)),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)]
+        base = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
+    elif output_format == "square":
+        base = f"scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080:(iw-1080)*{action_x:.4f}:(ih-1080)/2"
+    elif output_format == "portrait":
+        base = f"scale=1080:1350:force_original_aspect_ratio=increase,crop=1080:1350:(iw-1080)*{action_x:.4f}:(ih-1350)/2"
     else:
-        action_x = max(0.08, min(0.92, float(crop_x if crop_x is not None else 0.5)))
-        # O gameplay sempre preenche 9:16. A facecam entra como PIP somente quando
-        # a IA marcar uma reação/fala do criador, preservando o contexto do jogo.
-        gameplay_segments=[]; creator_segments=[]
+        gameplay_segments = []
+        creator_segments = []
         for item in (focus_sequence or []):
             if not isinstance(item, dict):
                 continue
             try:
-                a=max(0.0,float(item.get("start",0))); b=min(float(seconds),float(item.get("end",seconds)))
-            except (TypeError,ValueError):
+                a = max(0.0, float(item.get("start", 0)))
+                b = min(float(seconds), float(item.get("end", seconds)))
+            except (TypeError, ValueError):
                 continue
-            if b <= a: continue
-            focus=str(item.get("focus") or "").lower()
-            if any(k in focus for k in ("creator","youtuber","face","reaction","streamer")):
-                creator_segments.append((a,b))
-            elif any(k in focus for k in ("game","action","jogo","gameplay")):
-                try: pos=max(0.08,min(0.92,float(item.get("crop_x",action_x))))
-                except (TypeError,ValueError): pos=action_x
-                gameplay_segments.append((a,b,pos))
-        expr=f"{action_x:.4f}"
-        for a,b,pos in reversed(gameplay_segments):
-            expr=f"if(between(t\\,{a:.3f}\\,{b:.3f})\\,{pos:.4f}\\,{expr})"
-        base=f"scale=-2:1920,crop=1080:1920:(iw-1080)*({expr}):0"
+            if b <= a:
+                continue
+            focus = str(item.get("focus") or "").lower()
+            if any(k in focus for k in ("creator", "youtuber", "face", "reaction", "streamer")):
+                creator_segments.append((a, b))
+            elif any(k in focus for k in ("game", "action", "jogo", "gameplay")):
+                try:
+                    pos = max(0.08, min(0.92, float(item.get("crop_x", action_x))))
+                except (TypeError, ValueError):
+                    pos = action_x
+                gameplay_segments.append((a, b, pos))
+        expr = f"{action_x:.4f}"
+        for a, b, pos in reversed(gameplay_segments):
+            expr = f"if(between(t\\,{a:.3f}\\,{b:.3f})\\,{pos:.4f}\\,{expr})"
+        base = f"scale=-2:1920,crop=1080:1920:(iw-1080)*({expr}):0"
 
-        force_pip = layout_mode == "gameplay_creator"
-        show_pip = force_pip or bool(creator_segments)
-        if show_pip:
-            box = creator_box if isinstance(creator_box, dict) else {}
-            try:
-                bx=max(0.0,min(0.95,float(box.get("x",0.70))))
-                by=max(0.0,min(0.90,float(box.get("y",0.02))))
-                bw=max(0.12,min(0.50,float(box.get("w",0.28))))
-                bh=max(0.12,min(0.55,float(box.get("h",0.34))))
-            except (TypeError,ValueError):
-                bx,by,bw,bh=0.70,0.02,0.28,0.34
-            if bx+bw>1: bx=max(0.0,1-bw)
-            if by+bh>1: by=max(0.0,1-bh)
-            if force_pip:
-                enable="1"
-            else:
-                enable="+".join([f"between(t\\,{a:.3f}\\,{b:.3f})" for a,b in creator_segments]) or "0"
-            fc=(
-                f"[0:v]split=2[base][face];"
-                f"[base]{base}[bg];"
-                f"[face]crop=iw*{bw:.4f}:ih*{bh:.4f}:iw*{bx:.4f}:ih*{by:.4f},scale=430:-2[pip];"
-                f"[bg][pip]overlay=W-w-36:72:enable={enable}[mix]"
-            )
-            out_label="mix"
-            if ass_path:
-                fc += f";[mix]ass={ass_path.name}[vout]"
-                out_label="vout"
-            cmd=["ffmpeg","-y","-ss",str(round(start,2)),"-i",str(source),"-t",str(round(seconds,2)),"-filter_complex",fc,"-map",f"[{out_label}]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)]
-        else:
-            vf=base
-            if ass_path: vf=f"{vf},ass={ass_path.name}"
-            cmd=["ffmpeg","-y","-ss",str(round(start,2)),"-i",str(source),"-t",str(round(seconds,2)),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)]
+    force_pip = layout_mode == "gameplay_creator"
+    show_pip = output_format == "short" and (force_pip or bool(creator_segments))
+    if show_pip:
+        box = creator_box if isinstance(creator_box, dict) else {}
+        try:
+            bx = max(0.0, min(0.95, float(box.get("x", 0.70))))
+            by = max(0.0, min(0.90, float(box.get("y", 0.02))))
+            bw = max(0.12, min(0.50, float(box.get("w", 0.28))))
+            bh = max(0.12, min(0.55, float(box.get("h", 0.34))))
+        except (TypeError, ValueError):
+            bx, by, bw, bh = 0.70, 0.02, 0.28, 0.34
+        if bx + bw > 1: bx = max(0.0, 1 - bw)
+        if by + bh > 1: by = max(0.0, 1 - bh)
+        enable = "1" if force_pip else "+".join([f"between(t\\,{a:.3f}\\,{b:.3f})" for a, b in creator_segments]) or "0"
+        fc = (
+            f"[0:v]split=2[base][face];"
+            f"[base]{base}[bg];"
+            f"[face]crop=iw*{bw:.4f}:ih*{bh:.4f}:iw*{bx:.4f}:ih*{by:.4f},scale=430:-2[pip];"
+            f"[bg][pip]overlay=W-w-36:72:enable={enable},{grade}[graded]"
+        )
+        out_label = "graded"
+        if ass_path:
+            fc += f";[graded]ass={ass_path.name}[vout]"
+            out_label = "vout"
+        cmd = ["ffmpeg", "-y", "-ss", str(round(start, 2)), "-i", str(source), "-t", str(round(seconds, 2)),
+               "-filter_complex", fc, "-map", f"[{out_label}]", "-map", "0:a?", "-c:v", "libx264",
+               "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart", str(output)]
+    else:
+        vf = f"{base},{grade}"
+        if ass_path:
+            vf = f"{vf},ass={ass_path.name}"
+        cmd = ["ffmpeg", "-y", "-ss", str(round(start, 2)), "-i", str(source), "-t", str(round(seconds, 2)),
+               "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+               "-c:a", "aac", "-movflags", "+faststart", str(output)]
+
+    target = cmd.pop()
+    if mute_audio or volume <= 0:
+        cmd.append("-an")
+    else:
+        cmd.extend(["-af", f"volume={volume:.3f}"])
+    cmd.append(target)
 
     try:
         subprocess.run(cmd, cwd=str(CLIP_DIR), capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
@@ -2626,7 +2672,7 @@ def create_guided_preview(body: GuidedPreviewCreate, request: Request):
 def create_guided_job(body: GuidedJobCreate, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
-    if body.format not in {"short", "horizontal"}:
+    if body.format not in {"short", "horizontal", "square", "portrait"}:
         raise HTTPException(422, "Formato inválido.")
 
     if body.video_id.startswith("local_"):
@@ -2657,7 +2703,16 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         if end <= start:
             raise HTTPException(422, "O intervalo escolhido está fora da duração do vídeo.")
         abs_subs=[] if body.video_id.startswith("local_") else _subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
-        _make_clip(source, job_id, start, end-start, body.crop_x if body.format == "short" else None, body.format, subtitles=abs_subs, focus_sequence=body.focus_sequence, creator_box=body.creator_box, layout_mode=body.layout_mode)
+        if body.subtitle_text.strip():
+            abs_subs = [{"start": start, "end": end, "text": body.subtitle_text.strip()}]
+        _make_clip(
+            source, job_id, start, end-start, body.crop_x if body.format != "horizontal" else None,
+            body.format, subtitles=abs_subs, focus_sequence=body.focus_sequence,
+            creator_box=body.creator_box, layout_mode=body.layout_mode,
+            overlay_text=body.overlay_text, overlay_position=body.overlay_position,
+            brightness=body.brightness, contrast=body.contrast, saturation=body.saturation,
+            volume=body.volume, mute_audio=body.mute_audio,
+        )
         effective_source_mode = "guided_upload"
     else:
         # Não prepara/baixa o vídeo inteiro. Baixa SOMENTE o intervalo escolhido.
@@ -2665,8 +2720,17 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         section_source = _download_youtube_section(body.video_id, start, end, job_id)
         try:
             abs_subs=_subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
+            if body.subtitle_text.strip():
+                abs_subs = [{"start": start, "end": end, "text": body.subtitle_text.strip()}]
             rel_subs=_relative_subtitles(abs_subs,start)
-            _make_clip(section_source, job_id, 0.0, end-start, body.crop_x if body.format == "short" else None, body.format, subtitles=rel_subs, focus_sequence=body.focus_sequence, creator_box=body.creator_box, layout_mode=body.layout_mode)
+            _make_clip(
+                section_source, job_id, 0.0, end-start, body.crop_x if body.format != "horizontal" else None,
+                body.format, subtitles=rel_subs, focus_sequence=body.focus_sequence,
+                creator_box=body.creator_box, layout_mode=body.layout_mode,
+                overlay_text=body.overlay_text, overlay_position=body.overlay_position,
+                brightness=body.brightness, contrast=body.contrast, saturation=body.saturation,
+                volume=body.volume, mute_audio=body.mute_audio,
+            )
         finally:
             try:
                 section_source.unlink()
@@ -2677,7 +2741,7 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
     elapsed = max(1, round(end-start))
     duration_label = f"{elapsed//60}min {elapsed%60:02d}s" if elapsed >= 60 else f"{elapsed}s"
     job = {
-        "id": job_id, "owner_id": _owner_id(request), "source": body.video_id, "type": "Short" if body.format == "short" else "Video",
+        "id": job_id, "owner_id": _owner_id(request), "source": body.video_id, "type": "Video" if body.format == "horizontal" else "Short",
         "title": "Corte guiado 9:16" if body.format == "short" else "Corte guiado 16:9", "duration": duration_label,
         "start_seconds": round(start, 1), "end_seconds": round(end, 1),
         "score": None, "status": "Pronto para aprovação",
@@ -2690,6 +2754,13 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         "subtitles": abs_subs if 'abs_subs' in locals() else [],
         "subtitles_burned": bool(abs_subs) if 'abs_subs' in locals() else False,
         "format": body.format, "publication": None,
+        "overlay_text": body.overlay_text, "overlay_position": body.overlay_position,
+        "subtitle_text": body.subtitle_text,
+        "brightness": body.brightness, "contrast": body.contrast, "saturation": body.saturation,
+        "volume": body.volume, "mute_audio": body.mute_audio,
+        "post_title": body.post_title.strip(), "post_description": body.post_description.strip(),
+        "hashtags": body.hashtags.strip(),
+        "target_platforms": [p for p in dict.fromkeys(body.target_platforms) if p in {"youtube","instagram","tiktok"}] or ["youtube"],
     }
     JOBS.insert(0, job)
     return {"created": [job], "optimized_section": source_mode != "upload"}
