@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=10.19.1" />
+  <link rel="stylesheet" href="styles.css?v=10.21.0" />
 </head>
 <body>
 <div class="noise"></div>
@@ -74,7 +74,7 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.20.0 · EDITOR MANUAL</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
+  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.21.0 · EDITOR PROFISSIONAL</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
   <div class="studio-grid studio-grid-revised">
     <form id="jobForm" class="panel form-card">
       <div class="studio-step-heading"><span>1</span><div><b>De onde vem o vídeo?</b><small>Escolha uma das opções abaixo.</small></div></div>
@@ -123,7 +123,7 @@
       <div id="inlineEditorBody" hidden>
         <header class="editor-workbench-head">
           <div class="editor-project-title"><small>EDITOR PROFISSIONAL</small><h3>Monte seu vídeo</h3><input id="editorProjectName" type="text" maxlength="80" value="Meu projeto" aria-label="Nome do projeto"></div>
-          <div class="editor-workbench-actions"><span class="editor-save-state" id="editorSaveState">Projeto aberto</span><button id="saveEditorProject" class="ghost" type="button">▣ Salvar projeto</button><button id="changeManualSource" class="ghost" type="button">↻ Trocar vídeo</button></div>
+          <div class="editor-workbench-actions"><span class="editor-save-state" id="editorSaveState">Projeto aberto</span><button id="saveEditorProject" class="ghost" type="button">▣ Salvar rascunho</button><button id="restoreEditorProject" class="ghost" type="button" hidden>↻ Restaurar rascunho</button><button id="changeManualSource" class="ghost" type="button">↻ Trocar vídeo</button></div>
         </header>
         <div class="editor-workspace-grid">
           <main class="editor-main-column">
@@ -135,7 +135,7 @@
                 <div id="editorTextOverlay" class="editor-text-overlay is-empty" aria-hidden="true"><strong id="editorTextOverlayTitle"></strong><span id="editorTextOverlayCaption"></span></div>
                 <div id="cropWindow" class="inline-crop-window" role="slider" tabindex="0" aria-label="Enquadramento do vídeo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span>9:16</span><div class="drag-hint">↔ arraste</div></div>
               </div>
-              <div class="editor-preview-foot"><span id="editorPreviewTime">Use os controles do vídeo para navegar.</span><button id="downloadFrameCover" class="ghost" type="button">▧ Baixar frame como capa</button></div>
+              <div class="editor-preview-foot"><span id="editorPreviewTime">Use os controles do vídeo para navegar.</span><button id="downloadFrameCover" class="ghost" type="button">▧ Baixar frame como capa</button><small class="editor-cover-help">Baixa o frame atual em JPG para usar como thumbnail.</small></div>
             </section>
             <div class="editor-tool-strip" role="toolbar" aria-label="Ferramentas do editor">
               <button type="button" class="editor-tool active" data-editor-tab="edit">✂ Corte</button><button type="button" class="editor-tool" data-editor-tab="style">T Texto e estilo</button><button type="button" class="editor-tool" data-editor-tab="style" data-focus-editor="captions">CC Legendas</button><button type="button" class="editor-tool" data-editor-tab="style" data-focus-editor="audio">♫ Áudio</button><button type="button" class="editor-tool" data-editor-tab="publication">↗ Publicação</button>
@@ -167,7 +167,7 @@
               <div class="editor-setting-group"><div class="editor-setting-title"><b>Texto e títulos</b><small>Texto será aplicado ao vídeo exportado.</small></div><label class="editor-field-label">Título sobre o vídeo<input id="editorOverlayText" type="text" maxlength="140" placeholder="Digite seu título"></label><label class="editor-field-label">Posição do título<select id="editorOverlayPosition"><option value="top">Superior</option><option value="center">Centralizado</option><option value="bottom">Inferior</option></select></label></div>
               <div class="editor-setting-group" id="editorCaptionsGroup"><div class="editor-setting-title"><b>Legendas</b><small>Legenda manual sincronizada com o trecho inteiro.</small></div><label class="editor-field-label">Texto da legenda<textarea id="editorSubtitleText" rows="3" maxlength="250" placeholder="Digite a legenda do trecho"></textarea></label><small class="editor-setting-help">Para editar legendas palavra por palavra, use o editor de legendas na etapa de Aprovações.</small></div>
               <div class="editor-setting-group" id="editorAudioGroup"><div class="editor-setting-title"><b>Áudio original</b><small>Controle o volume ou remova o som.</small></div><label class="editor-field-label">Volume <output id="editorVolumeValue">100%</output><input id="editorVolume" type="range" min="0" max="200" value="100"></label><label class="editor-check"><input id="editorMuteAudio" type="checkbox"> Remover áudio original</label></div>
-              <div class="editor-setting-group"><div class="editor-setting-title"><b>Ajustes visuais</b><small>Correções aplicadas ao arquivo exportado.</small></div><label class="editor-field-label">Brilho <output id="editorBrightnessValue">0</output><input id="editorBrightness" type="range" min="-15" max="15" value="0"></label><label class="editor-field-label">Contraste <output id="editorContrastValue">100%</output><input id="editorContrast" type="range" min="70" max="130" value="100"></label><label class="editor-field-label">Saturação <output id="editorSaturationValue">100%</output><input id="editorSaturation" type="range" min="0" max="200" value="100"></label></div>
+              <div class="editor-setting-group"><div class="editor-setting-title"><b>Ajustes visuais</b><small>Prévia ao vivo e correção aplicada ao MP4 exportado.</small></div><label class="editor-field-label">Brilho <output id="editorBrightnessValue">0</output><input id="editorBrightness" type="range" min="-15" max="15" value="0"></label><label class="editor-field-label">Contraste <output id="editorContrastValue">100%</output><input id="editorContrast" type="range" min="70" max="130" value="100"></label><label class="editor-field-label">Saturação <output id="editorSaturationValue">100%</output><input id="editorSaturation" type="range" min="0" max="200" value="100"></label></div><div class="editor-setting-group editor-coming-soon"><div><b>Marca-d’água com imagem</b><small>Adicionar logotipo PNG/SVG sobre o vídeo.</small></div><span>Próxima etapa</span></div><div class="editor-setting-group editor-coming-soon"><div><b>Trilha sonora adicional</b><small>Enviar uma música e mixar com o áudio original.</small></div><span>Próxima etapa</span></div>
             </section>
             <section class="editor-inspector-panel" id="editorPanelPublication" hidden>
               <div class="editor-setting-group"><div class="editor-setting-title"><b>Informações da publicação</b><small>Serão levadas para Aprovações como rascunho.</small></div><label class="editor-field-label">Título<input id="editorPostTitle" type="text" maxlength="100" placeholder="Título para o post"></label><label class="editor-field-label">Descrição<textarea id="editorPostDescription" rows="4" maxlength="5000" placeholder="Escreva a descrição do vídeo"></textarea></label><label class="editor-field-label">Hashtags<input id="editorHashtags" type="text" maxlength="500" placeholder="#shorts #dicas"></label></div>
@@ -231,7 +231,7 @@
 .platform-choice-name{display:inline-flex;align-items:center;gap:8px}.choice-platform-logo{width:22px;height:22px;display:inline-block;flex:0 0 22px}
 </style>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=10210"></script>
+<script src="app.js?v=10220"></script>
 </body></html>
 <style>
 /* v10.16.1 — editor de legendas */

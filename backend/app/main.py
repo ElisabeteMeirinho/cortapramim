@@ -2740,9 +2740,10 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
 
     elapsed = max(1, round(end-start))
     duration_label = f"{elapsed//60}min {elapsed%60:02d}s" if elapsed >= 60 else f"{elapsed}s"
+    format_label = {"short": "9:16", "horizontal": "16:9", "square": "1:1", "portrait": "4:5"}.get(body.format, "9:16")
     job = {
         "id": job_id, "owner_id": _owner_id(request), "source": body.video_id, "type": "Video" if body.format == "horizontal" else "Short",
-        "title": "Corte guiado 9:16" if body.format == "short" else "Corte guiado 16:9", "duration": duration_label,
+        "title": f"Corte manual {format_label}", "duration": duration_label,
         "start_seconds": round(start, 1), "end_seconds": round(end, 1),
         "score": None, "status": "Pronto para aprovação",
         "preview_url": f"/media/clips/clip-{job_id}.mp4",
