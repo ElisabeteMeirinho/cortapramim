@@ -147,3 +147,35 @@ body.landing-body{overflow-x:hidden}.landing{margin:0;max-width:none;padding:0 5
 .editor-queue-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}.editor-queue-head>div{display:flex;flex-direction:column;gap:3px}.editor-queue-head b{color:#edf4eb;font-size:14px}.editor-queue-head small{color:#91a08f;font-size:11px}.clip-queue-list{display:flex;flex-direction:column;gap:8px}.clip-queue-empty{padding:18px 12px;text-align:center;border:1px dashed #3b4b3b;border-radius:9px;color:#91a08f;font-size:12px;line-height:1.5}.clip-queue-item{display:grid;grid-template-columns:34px minmax(0,1fr) auto auto;gap:9px;align-items:center;padding:10px;border:1px solid #29382c;border-radius:9px;background:#0c140e}.clip-queue-number{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#1a2b1b;color:#a9d58d;font:700 11px ui-monospace,monospace}.clip-queue-copy{display:flex;flex-direction:column;gap:3px;min-width:0}.clip-queue-copy b{font-size:12px;color:#e8eee7}.clip-queue-copy small{font-size:10px;color:#91a08f}.clip-queue-item .ghost{min-height:32px;padding:0 10px;font-size:11px}.clip-queue-remove{font-size:18px!important;padding:0 9px!important}.editor-queue #exportClipQueue{width:100%;margin-top:12px}.manual-timeline{margin:14px 0 18px;padding:12px 13px;border:1px solid #29372d;border-radius:10px;background:#0b120d}.manual-timeline-head,.manual-timeline-scale{display:flex;align-items:center;justify-content:space-between;gap:10px}.manual-timeline-head b{font-size:10px;letter-spacing:.12em;color:#9db58e}.manual-timeline-head span,.manual-timeline-scale{font-size:10px;color:#8d9a8e;font-family:ui-monospace,monospace}.manual-timeline-track{position:relative;height:24px;margin:12px 0 7px;border:1px solid #354339;border-radius:6px;background:repeating-linear-gradient(90deg,#18231a 0,#18231a 9.8%,#263329 10%,#263329 10.2%);cursor:pointer;overflow:hidden}.manual-timeline-selection{position:absolute;top:0;bottom:0;left:0;width:25%;background:rgba(104,149,79,.5);border-left:2px solid #9bc67a;border-right:2px solid #9bc67a;pointer-events:none}.manual-timeline-playhead{position:absolute;top:-1px;bottom:-1px;left:0;width:2px;background:#f1f5ed;box-shadow:0 0 7px rgba(255,255,255,.45);pointer-events:none}.manual-timeline-scale span:nth-child(2){color:#a5c78e}@media(max-width:560px){.clip-queue-item{grid-template-columns:30px minmax(0,1fr) auto}.clip-queue-remove{grid-column:3;grid-row:1}.clip-queue-edit{grid-column:3;grid-row:2}.editor-queue-head{align-items:flex-start}.manual-timeline-scale span:nth-child(2){display:none}}
 #studio .source-choice:disabled{opacity:.48;cursor:not-allowed;filter:saturate(.45)}.clip-queue-move{min-width:28px;padding:0 7px!important}.clip-queue-move:disabled{opacity:.28;cursor:not-allowed}
 #studio .inline-crop-window{pointer-events:auto;cursor:grab;touch-action:none}#studio .inline-crop-window:active{cursor:grabbing}
+
+
+/* v10.20.1 — editor amplo, timeline com alças de seleção */
+#studio .studio-grid-revised.guided-active{display:grid;grid-template-columns:minmax(0,1fr);width:100%;max-width:min(100%,1580px);margin:0 auto;gap:16px}
+#studio .studio-grid-revised.guided-active>.preview-card{display:block;width:100%;min-width:0;margin:0;box-sizing:border-box;padding:clamp(16px,2vw,28px)}
+#studio .studio-grid-revised.source-loaded>.form-card{display:none!important}
+#studio .inline-editor-head{align-items:center;gap:18px;margin-bottom:18px}
+#studio .inline-editor-head h3{font-size:clamp(20px,2vw,27px);line-height:1.15}
+#studio .editor-head-note{margin:7px 0 0;color:#9aa696;font-size:13px;line-height:1.45}
+#studio .editor-head-actions{display:flex;align-items:center;gap:10px;flex-shrink:0}
+#studio .inline-stage{width:100%;max-height:72vh;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#030503}
+#studio .inline-stage video{width:100%;height:100%;object-fit:contain}
+#studio .manual-timeline{margin:18px 0 20px;padding:17px 18px 14px;border-color:#354536;border-radius:12px;background:linear-gradient(180deg,#101710,#0b110c)}
+#studio .manual-timeline-head b{font-size:12px;letter-spacing:.11em}
+#studio .manual-timeline-head span{font-size:12px;color:#d4e2cf}
+#studio .manual-timeline-track{height:48px;margin:15px 0 10px;border-radius:8px;border-color:#435541;background:repeating-linear-gradient(90deg,#172219 0,#172219 9.7%,#263529 9.85%,#263529 10.15%);touch-action:pan-y;overflow:visible;user-select:none}
+#studio .manual-timeline-selection{z-index:2;top:0;bottom:0;background:rgba(104,149,79,.40);border-left:0;border-right:0;pointer-events:none;border-radius:5px}
+#studio .manual-timeline-handle{position:absolute;z-index:5;top:-5px;bottom:-5px;width:24px;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;border:2px solid #d9efc6;border-radius:7px;background:#68954f;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.55),0 0 0 2px rgba(104,149,79,.22);padding:0;cursor:ew-resize;touch-action:none}
+#studio .manual-timeline-handle span{font:900 11px/1 Inter,system-ui,sans-serif;pointer-events:none}
+#studio .manual-timeline-handle:hover,#studio .manual-timeline-handle:focus-visible{background:#83ad68;outline:2px solid #e0f0d4;outline-offset:2px}
+#studio .manual-timeline-playhead{z-index:4;top:-7px;bottom:-7px;width:3px;background:#f4f7f0;box-shadow:0 0 0 1px rgba(6,10,6,.6),0 0 10px rgba(255,255,255,.6);pointer-events:none}
+#studio .manual-timeline-scale{font-size:11px;color:#a0ae9b}
+#studio .timeline-instruction{font-family:Inter,system-ui,sans-serif;color:#c0d6b4!important;font-size:11px}
+#studio .guided-controls{padding:clamp(16px,2vw,24px);border-radius:12px}
+#studio .guided-controls label{font-size:13px}
+#studio .guided-controls .time-pair input{font-size:15px;min-height:42px;padding:10px 12px}
+#studio .guided-controls input[type=range]{height:22px;accent-color:#68954f;cursor:pointer}
+#studio .guided-duration{font-size:13px;padding:13px 15px}
+#studio .inline-controls .ghost,#studio .inline-controls .primary{min-height:42px;font-size:13px}
+#studio .editor-queue{padding:18px}
+#studio .clip-queue-item{min-height:54px}
+@media(max-width:720px){#studio .editor-head-actions{flex-wrap:wrap;justify-content:flex-end}#studio .manual-timeline{padding:12px 10px}#studio .manual-timeline-track{height:42px}#studio .manual-timeline-scale{font-size:9px}#studio .timeline-instruction{display:none}#studio .inline-stage{max-height:52vh}}
