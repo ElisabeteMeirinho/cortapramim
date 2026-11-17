@@ -113,37 +113,71 @@
     </form>
     <aside id="studioPreview" class="panel preview-card">
       <div id="inlineGuided" class="inline-guided" hidden>
-        <div class="inline-editor-head"><div><small>EDITOR MANUAL</small><h3>Monte seus cortes</h3><p class="editor-head-note">Arraste as alças da timeline para marcar início e fim. Clique dentro do trecho para posicionar a prévia.</p></div><div class="editor-head-actions"><button id="changeManualSource" class="ghost" type="button">Trocar vídeo</button><span id="formatBadge" class="format-badge">9:16</span></div></div>
-        <div class="format-switch"><button type="button" class="format-btn active" data-format="short">▯ Short 9:16</button><button type="button" class="format-btn" data-format="horizontal">▭ PC 16:9</button></div>
-        <p class="editor-help" id="formatHelp">O 9:16 recorta o vídeo para preencher a tela do celular, sem barras pretas. Arraste a moldura para escolher a ação.</p>
-        <div id="inlineLoading" class="guided-loading inline-loading"><span class="loading-dot" aria-hidden="true"></span><span class="loading-copy">Escolha um vídeo para começar.</span></div>
-        <div id="sourceOriginBadge" class="version-chip" hidden style="margin:8px 0;display:inline-flex"></div>
-        <div id="sourceUploadFallback" class="guided-loading inline-loading error" hidden>
-          <span class="loading-copy" id="sourceUploadMessage">O YouTube bloqueou a captura automática no servidor. Envie o arquivo original deste vídeo para continuar.</span>
-          <input id="sourceUploadFile" type="file" accept="video/mp4,video/quicktime,video/webm,.m4v,.mkv" hidden>
-          <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="sourceUploadBtn" class="primary" type="button">↑ Enviar vídeo para continuar</button><button class="ghost" type="button" onclick="resetSourceToYoutube()">↻ Tentar YouTube novamente</button></div>
-          <small>Fallback do beta online. O arquivo é usado apenas para preparar e gerar o corte.</small>
-        </div>
-        <div id="inlineEditorBody" hidden>
-          <div id="editorStage" class="inline-stage"><video id="guidedVideo" controls preload="metadata"></video><div id="guidedYoutubeWrap" hidden style="width:100%;height:100%;position:relative"><div id="guidedYoutubePlayer" style="width:100%;height:100%"></div><a id="guidedYoutubeFallback" href="#" target="_blank" rel="noopener" hidden style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#101410;color:#dff3c4;text-decoration:none;padding:20px;text-align:center">Este vídeo não permite prévia incorporada. Abrir no YouTube ↗</a></div><div id="cropWindow" class="inline-crop-window" role="slider" tabindex="0" aria-label="Enquadramento do Short" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span>9:16</span><div class="drag-hint">↔ arraste</div></div></div>
-          <div class="manual-timeline"><div class="manual-timeline-head"><b>SELECIONE O TRECHO</b><span id="timelineReadout">00:00 / 00:00</span></div><div id="manualTimelineTrack" class="manual-timeline-track" role="group" aria-label="Timeline de seleção de início e fim"><span id="timelineSelection" class="manual-timeline-selection"></span><button id="timelineStartHandle" class="manual-timeline-handle start" type="button" data-timeline-handle="start" aria-label="Arrastar início do corte" title="Início"><span>I</span></button><button id="timelineEndHandle" class="manual-timeline-handle end" type="button" data-timeline-handle="end" aria-label="Arrastar fim do corte" title="Fim"><span>F</span></button><span id="timelinePlayhead" class="manual-timeline-playhead"></span></div><div class="manual-timeline-scale"><span>00:00 · INÍCIO</span><span class="timeline-instruction">Arraste I e F para selecionar</span><span id="timelineEndLabel">00:00 · FIM</span></div></div>
-          <div class="guided-controls inline-controls">
-            <div class="time-pair"><label>Início<input id="guidedStartText" value="00:00"></label><label>Fim<input id="guidedEndText" value="00:45"></label></div>
-            <label>Início do corte<input id="guidedStart" type="range" min="0" max="100" step="0.1" value="0"></label>
-            <label>Fim do corte<input id="guidedEnd" type="range" min="0" max="100" step="0.1" value="45"></label>
-            <div class="guided-duration"><span>Trecho selecionado</span><b id="guidedDuration">45s</b></div>
-            <div id="cropControls" class="crop-position-readout"><input id="cropX" type="hidden" value="50"><span>Enquadramento do celular</span><b id="cropPositionLabel">Centro</b><small>Arraste a moldura 9:16 diretamente sobre o vídeo.</small></div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="markGuidedStart" class="ghost" type="button">⏱ Usar momento atual como início</button><button id="markGuidedEnd" class="ghost" type="button">⏱ Usar momento atual como fim</button></div>
-            <button id="loadLocalPreview" class="ghost" type="button" hidden>⚡ Carregar prévia local de 30s</button>
-            <button id="aiPreviewMoments" class="ghost" type="button" hidden>✨ IA: melhores momentos destes 30s</button>
-            <div id="guidedSuggestions"></div>
-            <button id="generateSuggested" class="primary" type="button" hidden>✂ Gerar momentos marcados</button>
-            <button id="previewSelection" class="ghost" type="button">▶ Ver trecho selecionado</button>
-            <button id="generateGuided" class="primary big" type="button">＋ Adicionar trecho à lista</button><section class="editor-queue"><div class="editor-queue-head"><div><b>Lista de cortes</b><small id="clipQueueCount">0 trechos adicionados</small></div><button id="clearClipQueue" class="ghost" type="button">Limpar lista</button></div><div id="clipQueueList" class="clip-queue-list"><div class="clip-queue-empty">Seus trechos aparecerão aqui. Marque início e fim e clique em “Adicionar trecho à lista”.</div></div><button id="exportClipQueue" class="primary big" type="button" disabled>Exportar 0 cortes</button></section>
-          </div>
+      <div class="guided-loading inline-loading" id="inlineLoading"><span class="loading-dot" aria-hidden="true"></span><span class="loading-copy">Escolha um vídeo para começar.</span></div>
+      <div id="sourceOriginBadge" class="version-chip" hidden style="margin:8px 0;display:inline-flex"></div>
+      <div id="sourceUploadFallback" class="guided-loading inline-loading error" hidden>
+        <span class="loading-copy" id="sourceUploadMessage">O YouTube bloqueou a captura automática no servidor. Envie o arquivo original deste vídeo para continuar.</span>
+        <input id="sourceUploadFile" type="file" accept="video/mp4,video/quicktime,video/webm,.m4v,.mkv" hidden>
+        <div class="editor-inline-actions"><button id="sourceUploadBtn" class="primary" type="button">↑ Enviar vídeo para continuar</button><button class="ghost" type="button" onclick="resetSourceToYoutube()">↻ Tentar YouTube novamente</button></div>
+      </div>
+      <div id="inlineEditorBody" hidden>
+        <header class="editor-workbench-head">
+          <div class="editor-project-title"><small>EDITOR PROFISSIONAL</small><h3>Monte seu vídeo</h3><input id="editorProjectName" type="text" maxlength="80" value="Meu projeto" aria-label="Nome do projeto"></div>
+          <div class="editor-workbench-actions"><span class="editor-save-state" id="editorSaveState">Projeto aberto</span><button id="saveEditorProject" class="ghost" type="button">▣ Salvar projeto</button><button id="changeManualSource" class="ghost" type="button">↻ Trocar vídeo</button></div>
+        </header>
+        <div class="editor-workspace-grid">
+          <main class="editor-main-column">
+            <section class="editor-preview-card">
+              <div class="editor-preview-head"><div><b>Pré-visualização</b><small id="editorPreviewFileName">Vídeo carregado</small></div><span id="formatBadge" class="format-badge">9:16</span></div>
+              <div id="editorStage" class="inline-stage">
+                <video id="guidedVideo" controls preload="metadata"></video>
+                <div id="guidedYoutubeWrap" hidden style="width:100%;height:100%;position:relative"><div id="guidedYoutubePlayer" style="width:100%;height:100%"></div><a id="guidedYoutubeFallback" href="#" target="_blank" rel="noopener" hidden style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#101410;color:#dff3c4;text-decoration:none;padding:20px;text-align:center">Este vídeo não permite prévia incorporada. Abrir no YouTube ↗</a></div>
+                <div id="editorTextOverlay" class="editor-text-overlay is-empty" aria-hidden="true"><strong id="editorTextOverlayTitle"></strong><span id="editorTextOverlayCaption"></span></div>
+                <div id="cropWindow" class="inline-crop-window" role="slider" tabindex="0" aria-label="Enquadramento do vídeo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span>9:16</span><div class="drag-hint">↔ arraste</div></div>
+              </div>
+              <div class="editor-preview-foot"><span id="editorPreviewTime">Use os controles do vídeo para navegar.</span><button id="downloadFrameCover" class="ghost" type="button">▧ Baixar frame como capa</button></div>
+            </section>
+            <div class="editor-tool-strip" role="toolbar" aria-label="Ferramentas do editor">
+              <button type="button" class="editor-tool active" data-editor-tab="edit">✂ Corte</button><button type="button" class="editor-tool" data-editor-tab="style">T Texto e estilo</button><button type="button" class="editor-tool" data-editor-tab="style" data-focus-editor="captions">CC Legendas</button><button type="button" class="editor-tool" data-editor-tab="style" data-focus-editor="audio">♫ Áudio</button><button type="button" class="editor-tool" data-editor-tab="publication">↗ Publicação</button>
+            </div>
+            <section class="manual-timeline editor-timeline">
+              <div class="manual-timeline-head"><div><b>LINHA DO TEMPO</b><small>Arraste I e F para marcar o início e o fim do corte.</small></div><span id="timelineReadout">00:00 / 00:00</span></div>
+              <div id="manualTimelineTrack" class="manual-timeline-track" role="group" aria-label="Timeline de seleção de início e fim"><span id="timelineSelection" class="manual-timeline-selection"></span><button id="timelineStartHandle" class="manual-timeline-handle start" type="button" data-timeline-handle="start" aria-label="Arrastar início do corte" title="Início"><span>I</span></button><button id="timelineEndHandle" class="manual-timeline-handle end" type="button" data-timeline-handle="end" aria-label="Arrastar fim do corte" title="Fim"><span>F</span></button><span id="timelinePlayhead" class="manual-timeline-playhead"></span></div>
+              <div class="manual-timeline-scale"><span>00:00</span><span class="timeline-instruction">Clique para posicionar a prévia · arraste I/F para selecionar</span><span id="timelineEndLabel">00:00</span></div>
+            </section>
+            <section class="guided-controls inline-controls editor-trim-controls">
+              <div class="editor-trim-fields"><label>Início do trecho<input id="guidedStartText" value="00:00" inputmode="numeric"></label><label>Fim do trecho<input id="guidedEndText" value="00:45" inputmode="numeric"></label><div class="editor-duration-card"><small>DURAÇÃO</small><b id="guidedDuration">45s</b></div></div>
+              <div class="editor-range-fields"><label>Início<input id="guidedStart" type="range" min="0" max="100" step="0.1" value="0"></label><label>Fim<input id="guidedEnd" type="range" min="0" max="100" step="0.1" value="45"></label></div>
+              <div class="editor-trim-actions"><button id="markGuidedStart" class="ghost" type="button">Usar momento atual como início</button><button id="markGuidedEnd" class="ghost" type="button">Usar momento atual como fim</button><button id="previewSelection" class="ghost" type="button">▶ Pré-visualizar trecho</button><button id="generateGuided" class="primary big" type="button">＋ Adicionar trecho</button></div>
+            </section>
+            <section class="editor-queue">
+              <div class="editor-queue-head"><div><b>Trechos do projeto</b><small id="clipQueueCount">0 trechos adicionados</small></div><div class="editor-inline-actions"><button id="clearClipQueue" class="ghost" type="button">Limpar lista</button><button id="exportClipQueue" class="primary" type="button" disabled>Exportar 0 cortes</button></div></div>
+              <div id="clipQueueList" class="clip-queue-list"><div class="clip-queue-empty">Marque início e fim na timeline e clique em “Adicionar trecho”.</div></div>
+            </section>
+          </main>
+          <aside class="editor-inspector">
+            <div class="editor-inspector-head"><div><small>PAINEL DE FERRAMENTAS</small><b>Personalização</b></div><span class="editor-inspector-status">● Pronto</span></div>
+            <div class="editor-inspector-tabs" role="tablist" aria-label="Painéis do editor"><button type="button" class="editor-inspector-tab active" data-editor-tab="edit" role="tab" aria-selected="true">Edição</button><button type="button" class="editor-inspector-tab" data-editor-tab="style" role="tab" aria-selected="false">Estilo</button><button type="button" class="editor-inspector-tab" data-editor-tab="publication" role="tab" aria-selected="false">Publicação</button></div>
+            <section class="editor-inspector-panel" id="editorPanelEdit">
+              <div class="editor-setting-group"><div class="editor-setting-title"><b>Formato do vídeo</b><small>Escolha a proporção de saída.</small></div><div class="editor-format-grid"><button type="button" class="format-btn active" data-format="short"><b>9:16</b><small>Shorts / Reels</small></button><button type="button" class="format-btn" data-format="horizontal"><b>16:9</b><small>YouTube / PC</small></button><button type="button" class="format-btn" data-format="square"><b>1:1</b><small>Feed</small></button><button type="button" class="format-btn" data-format="portrait"><b>4:5</b><small>Instagram</small></button></div><p class="editor-setting-help" id="formatHelp">Formato vertical 9:16 para Shorts e Reels.</p></div>
+              <div class="editor-setting-group" id="cropControls"><div class="editor-setting-title"><b>Corte e enquadramento</b><small>Arraste a moldura sobre o preview.</small></div><input id="cropX" type="range" min="0" max="100" step="1" value="50"><div class="editor-setting-readout"><span>Esquerda</span><b id="cropPositionLabel">Centro</b><span>Direita</span></div><div class="editor-setting-pills"><span>Preencher quadro</span><span>Sem barras pretas</span></div></div>
+              <div class="editor-setting-group"><div class="editor-setting-title"><b>Organização dos cortes</b><small>Você pode ajustar a ordem na lista.</small></div><div class="editor-setting-note">Os trechos são exportados individualmente e entram na fila de Aprovações.</div></div>
+            </section>
+            <section class="editor-inspector-panel" id="editorPanelStyle" hidden>
+              <div class="editor-setting-group"><div class="editor-setting-title"><b>Texto e títulos</b><small>Texto será aplicado ao vídeo exportado.</small></div><label class="editor-field-label">Título sobre o vídeo<input id="editorOverlayText" type="text" maxlength="140" placeholder="Digite seu título"></label><label class="editor-field-label">Posição do título<select id="editorOverlayPosition"><option value="top">Superior</option><option value="center">Centralizado</option><option value="bottom">Inferior</option></select></label></div>
+              <div class="editor-setting-group" id="editorCaptionsGroup"><div class="editor-setting-title"><b>Legendas</b><small>Legenda manual sincronizada com o trecho inteiro.</small></div><label class="editor-field-label">Texto da legenda<textarea id="editorSubtitleText" rows="3" maxlength="250" placeholder="Digite a legenda do trecho"></textarea></label><small class="editor-setting-help">Para editar legendas palavra por palavra, use o editor de legendas na etapa de Aprovações.</small></div>
+              <div class="editor-setting-group" id="editorAudioGroup"><div class="editor-setting-title"><b>Áudio original</b><small>Controle o volume ou remova o som.</small></div><label class="editor-field-label">Volume <output id="editorVolumeValue">100%</output><input id="editorVolume" type="range" min="0" max="200" value="100"></label><label class="editor-check"><input id="editorMuteAudio" type="checkbox"> Remover áudio original</label></div>
+              <div class="editor-setting-group"><div class="editor-setting-title"><b>Ajustes visuais</b><small>Correções aplicadas ao arquivo exportado.</small></div><label class="editor-field-label">Brilho <output id="editorBrightnessValue">0</output><input id="editorBrightness" type="range" min="-15" max="15" value="0"></label><label class="editor-field-label">Contraste <output id="editorContrastValue">100%</output><input id="editorContrast" type="range" min="70" max="130" value="100"></label><label class="editor-field-label">Saturação <output id="editorSaturationValue">100%</output><input id="editorSaturation" type="range" min="0" max="200" value="100"></label></div>
+            </section>
+            <section class="editor-inspector-panel" id="editorPanelPublication" hidden>
+              <div class="editor-setting-group"><div class="editor-setting-title"><b>Informações da publicação</b><small>Serão levadas para Aprovações como rascunho.</small></div><label class="editor-field-label">Título<input id="editorPostTitle" type="text" maxlength="100" placeholder="Título para o post"></label><label class="editor-field-label">Descrição<textarea id="editorPostDescription" rows="4" maxlength="5000" placeholder="Escreva a descrição do vídeo"></textarea></label><label class="editor-field-label">Hashtags<input id="editorHashtags" type="text" maxlength="500" placeholder="#shorts #dicas"></label></div>
+              <div class="editor-setting-group"><div class="editor-setting-title"><b>Plataformas de destino</b><small>Publicação ocorre depois da aprovação.</small></div><label class="editor-platform-choice"><input class="editorTargetPlatform" type="checkbox" value="youtube" checked><span><b>YouTube</b><small>Publicação e agendamento conforme a conta conectada.</small></span></label><label class="editor-platform-choice"><input class="editorTargetPlatform" type="checkbox" value="instagram"><span><b>Instagram Reels</b><small>Publicação imediata se a conta estiver conectada.</small></span></label><label class="editor-platform-choice"><input class="editorTargetPlatform" type="checkbox" value="tiktok"><span><b>TikTok</b><small>Publicação conforme permissões da API.</small></span></label><label class="editor-platform-choice disabled"><input type="checkbox" disabled><span><b>Pinterest</b><small>Conector planejado; ainda não disponível para publicar.</small></span></label><p class="editor-setting-help">Selecionar redes não publica automaticamente. O vídeo segue para Aprovações, onde você confirma o destino e a publicação.</p></div>
+            </section>
+            <div class="editor-inspector-foot"><span>Exportação MP4</span><span>FFmpeg · sem IA</span></div>
+          </aside>
         </div>
       </div>
-    </aside>  </div>
+    </div></aside>  </div>
 </section>
 
 <section id="approvals" class="view"><div class="section-title"><div><p class="eyebrow">FILA DE CONTEÚDO</p><h2>Aprovações</h2></div></div><div id="jobList" class="job-list"></div></section>
@@ -197,7 +231,7 @@
 .platform-choice-name{display:inline-flex;align-items:center;gap:8px}.choice-platform-logo{width:22px;height:22px;display:inline-block;flex:0 0 22px}
 </style>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=10200"></script>
+<script src="app.js?v=10210"></script>
 </body></html>
 <style>
 /* v10.16.1 — editor de legendas */
