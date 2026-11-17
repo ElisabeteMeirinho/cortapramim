@@ -522,7 +522,7 @@ function applyGuidedSource(src){
     stopGuidedPreviewTimer();if(ytGuidedPlayer?.destroy){try{ytGuidedPlayer.destroy()}catch{}}ytGuidedPlayer=null;ytGuidedReady=false;
     if(wrap)wrap.hidden=true;video.hidden=false;video.src=API+src.source_url;$('#previewSelection').textContent='▶ Ver trecho selecionado';
   }
-  $('#cropX').value=50;syncGuided();updateCrop();updateManualTimeline();hideSourceUpload();if($('#editorPreviewFileName'))$('#editorPreviewFileName').textContent=src.filename||manualSourceName||'Vídeo carregado';$('#loadLocalPreview').hidden=src.source_mode!=='youtube_link';$('#aiPreviewMoments').hidden=true;$('#guidedSuggestions').innerHTML='';$('#generateSuggested').hidden=true;
+  $('#cropX').value=50;syncGuided();updateCrop();updateManualTimeline();hideSourceUpload();if($('#editorPreviewFileName'))$('#editorPreviewFileName').textContent=src.filename||manualSourceName||'Vídeo carregado';const localPreviewButton=$('#loadLocalPreview');if(localPreviewButton)localPreviewButton.hidden=src.source_mode!=='youtube_link';const aiPreviewMoments=$('#aiPreviewMoments');if(aiPreviewMoments)aiPreviewMoments.hidden=true;const guidedSuggestions=$('#guidedSuggestions');if(guidedSuggestions)guidedSuggestions.innerHTML='';const generateSuggested=$('#generateSuggested');if(generateSuggested)generateSuggested.hidden=true;
   const loading=$('#inlineLoading');if(loading){loading.hidden=true;loading.classList.remove('busy','error')}
   const badge=$('#sourceOriginBadge');if(badge){badge.hidden=false;badge.textContent=src.source_mode==='upload'?'Fonte: arquivo enviado':'Fonte: player do YouTube · sem baixar o vídeo inteiro'}
   $('#inlineEditorBody').hidden=false;
