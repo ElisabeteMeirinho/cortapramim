@@ -20,7 +20,7 @@
   <nav>
     <button class="nav active" data-view="dashboard">⌂ <span>Visão geral</span></button>
     <button class="nav" data-view="videos">▶ <span>Vídeos</span></button>
-    <button class="nav" data-view="studio">✦ <span>Estúdio IA</span></button>
+    <button class="nav" data-view="studio">✂ <span>Editor</span></button>
     <button class="nav" data-view="approvals">✓ <span>Aprovações</span><b id="approvalBadge">2</b></button>
     <button class="nav" data-view="schedule">◷ <span>Publicações</span></button>
     <button class="nav" data-view="settings">⚙ <span>Configurações</span></button>
@@ -34,7 +34,7 @@
 
 <main>
 <header>
-  <div><p class="eyebrow">EDITOR AUTOMÁTICO DE CONTEÚDO</p><h1 id="pageTitle">O que vamos cortar hoje?</h1></div>
+  <div><p class="eyebrow">EDITOR DE VÍDEO</p><h1 id="pageTitle">O que vamos cortar hoje?</h1></div>
   <div class="header-actions"><span id="apiStatus" class="status-dot">API</span><div class="user-account"><button id="userButton" class="user-button" aria-expanded="false"><div id="userAvatar" class="avatar">U</div><span id="userName">Conta Google</span><span class="user-chevron">⌄</span></button><div id="userMenu" class="user-menu"><div class="user-menu-head"><div id="userMenuAvatar" class="avatar menu-avatar">U</div><div class="user-menu-copy"><b id="userNameMenu">Conta Google</b><small id="userEmail"></small></div></div><a class="logout-button" href="/billing.html">💳 &nbsp;Plano e cobrança</a><a id="masterLink" class="logout-button" href="/admin.html" hidden>🛡 &nbsp;Painel Master</a><button id="logoutBtn" class="logout-button">↪ &nbsp;Sair</button></div></div></div>
 </header>
 
@@ -74,13 +74,13 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">ESTÚDIO IA <span class="version-chip">v10.19.5 · OPENAI + GEMINI</span></p><h2>O que deseja criar?</h2><p class="studio-intro">Escolha a origem do vídeo e como deseja trabalhar com ele.</p></div></div>
+  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.20.0 · EDITOR MANUAL</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
   <div class="studio-grid studio-grid-revised">
     <form id="jobForm" class="panel form-card">
       <div class="studio-step-heading"><span>1</span><div><b>De onde vem o vídeo?</b><small>Escolha uma das opções abaixo.</small></div></div>
       <div class="source-choice-grid">
-        <button type="button" class="source-choice" id="sourceFileChoice" aria-pressed="false"><b>↑ &nbsp; Enviar arquivo</b><small>MP4 ou MOV do computador</small></button>
-        <button type="button" class="source-choice active" id="sourceYoutubeChoice" aria-pressed="true"><b>🔗 &nbsp; Link do YouTube</b><small>Cole o endereço do vídeo</small></button>
+        <button type="button" class="source-choice active" id="sourceFileChoice" aria-pressed="true"><b>↑ &nbsp; Enviar arquivo</b><small>MP4 ou MOV do computador</small></button>
+        <button type="button" class="source-choice" id="sourceYoutubeChoice" aria-pressed="false" disabled title="A edição por link será adicionada na próxima etapa"><b>🔗 &nbsp; Link do YouTube</b><small>Disponível na próxima etapa</small></button>
       </div>
       <div id="standaloneFilePanel" class="studio-source-detail" hidden>
         <label for="standaloneFile">Escolher arquivo</label>
@@ -89,7 +89,7 @@
           <button type="button" id="chooseStudioFile" class="studio-file-pick" aria-label="Escolher vídeo MP4 ou MOV"><span class="studio-field-icon" aria-hidden="true">▤</span><span class="studio-field-copy"><strong id="studioFileName">Clique para escolher um vídeo</strong><small id="studioFileSize">MP4 ou MOV</small></span></button>
           <button type="button" id="clearStudioFile" class="studio-clear-file" aria-label="Remover arquivo selecionado" hidden>×</button>
         </div>
-        <p class="studio-note">O upload independente ainda depende da API e do armazenamento. Selecionar um arquivo não consome créditos de IA.</p>
+        <p class="studio-note">Envie MP4 ou MOV para editar diretamente, sem depender da captura do YouTube ou de serviços de IA.</p><button id="loadManualSource" class="primary" type="button">Abrir vídeo no editor</button><div id="manualUploadStatus" class="create-status" hidden></div>
       </div>
       <div id="youtubeSourcePanel" class="studio-source-detail">
         <label for="publicYoutubeUrl">URL do vídeo</label>
@@ -99,9 +99,9 @@
         <details class="synced-video"><summary>Ou escolher vídeo do canal conectado</summary><label>Vídeo sincronizado<select id="sourceVideo"><option value="">Selecione um vídeo sincronizado</option></select></label></details>
       </div>
       <div class="studio-step-heading second"><span>2</span><div><b>O que deseja fazer?</b><small>Escolha como deseja processar o vídeo.</small></div></div>
-      <div class="cut-mode"><div class="mode-buttons"><button type="button" class="mode-btn" data-cut-mode="guided">✂ Cortar vídeo<small>Eu escolho o trecho manualmente.</small></button><button type="button" class="mode-btn active" data-cut-mode="auto">✦ Criar cortes com IA<small>A IA encontra os melhores momentos.</small></button></div><small id="modeHint">A IA cria os cortes automaticamente usando suas preferências.</small></div>
+      <div class="cut-mode"><div class="mode-buttons"><button type="button" class="mode-btn active" data-cut-mode="guided">✂ Editor manual<small>Escolha vários trechos e exporte cada corte.</small></button><button type="button" class="mode-btn" data-cut-mode="auto" disabled>✦ Editor com IA<small>Em breve · sugestões automáticas de cortes.</small></button></div><small id="modeHint">Editor manual ativo. Adicione quantos trechos quiser à lista de exportação.</small></div>
       <button id="openGuidedEditor" class="guided-open" type="button" hidden>✂ Abrir editor de corte guiado</button>
-      <div id="autoOptions">
+      <div id="autoOptions" hidden>
       <label>Formato que a IA deve criar<select id="autoFormat"><option value="short">Short · 9:16 (15s a 3min)</option><option value="horizontal">Vídeo · 16:9 (5 a 10min)</option></select><span id="autoFormatHelp">A IA procura momentos rápidos, independentes e com gancho forte.</span></label>
       <div class="range-row"><label>Duração mínima<input id="minSec" type="number" min="10" max="1200" value="25"><span>segundos</span></label><label>Duração máxima<input id="maxSec" type="number" min="10" max="1200" value="55"><span>segundos</span></label></div>
       <label>Quantidade de cortes<input id="quantity" type="range" min="1" max="20" value="5"><div class="range-value"><span>1</span><b id="qtyValue">5 cortes</b><span>20</span></div></label>
@@ -126,6 +126,7 @@
         </div>
         <div id="inlineEditorBody" hidden>
           <div id="editorStage" class="inline-stage"><video id="guidedVideo" controls preload="metadata"></video><div id="guidedYoutubeWrap" hidden style="width:100%;height:100%;position:relative"><div id="guidedYoutubePlayer" style="width:100%;height:100%"></div><a id="guidedYoutubeFallback" href="#" target="_blank" rel="noopener" hidden style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#101410;color:#dff3c4;text-decoration:none;padding:20px;text-align:center">Este vídeo não permite prévia incorporada. Abrir no YouTube ↗</a></div><div id="cropWindow" class="inline-crop-window" role="slider" tabindex="0" aria-label="Enquadramento do Short" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span>9:16</span><div class="drag-hint">↔ arraste</div></div></div>
+          <div class="manual-timeline"><div class="manual-timeline-head"><b>LINHA DO TEMPO</b><span id="timelineReadout">00:00 / 00:00</span></div><div id="manualTimelineTrack" class="manual-timeline-track" role="slider" tabindex="0" aria-label="Linha do tempo do vídeo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="timelineSelection" class="manual-timeline-selection"></span><span id="timelinePlayhead" class="manual-timeline-playhead"></span></div><div class="manual-timeline-scale"><span>00:00</span><span>Seleção do trecho</span><span id="timelineEndLabel">00:00</span></div></div>
           <div class="guided-controls inline-controls">
             <div class="time-pair"><label>Início<input id="guidedStartText" value="00:00"></label><label>Fim<input id="guidedEndText" value="00:45"></label></div>
             <label>Início do corte<input id="guidedStart" type="range" min="0" max="100" step="0.1" value="0"></label>
@@ -133,12 +134,12 @@
             <div class="guided-duration"><span>Trecho selecionado</span><b id="guidedDuration">45s</b></div>
             <div id="cropControls" class="crop-position-readout"><input id="cropX" type="hidden" value="50"><span>Enquadramento do celular</span><b id="cropPositionLabel">Centro</b><small>Arraste a moldura 9:16 diretamente sobre o vídeo.</small></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="markGuidedStart" class="ghost" type="button">⏱ Usar momento atual como início</button><button id="markGuidedEnd" class="ghost" type="button">⏱ Usar momento atual como fim</button></div>
-            <button id="loadLocalPreview" class="ghost" type="button">⚡ Carregar prévia local de 30s</button>
+            <button id="loadLocalPreview" class="ghost" type="button" hidden>⚡ Carregar prévia local de 30s</button>
             <button id="aiPreviewMoments" class="ghost" type="button" hidden>✨ IA: melhores momentos destes 30s</button>
             <div id="guidedSuggestions"></div>
             <button id="generateSuggested" class="primary" type="button" hidden>✂ Gerar momentos marcados</button>
             <button id="previewSelection" class="ghost" type="button">▶ Ver trecho selecionado</button>
-            <button id="generateGuided" class="primary big" type="button">✂ Gerar este Short</button>
+            <button id="generateGuided" class="primary big" type="button">＋ Adicionar trecho à lista</button><section class="editor-queue"><div class="editor-queue-head"><div><b>Lista de cortes</b><small id="clipQueueCount">0 trechos adicionados</small></div><button id="clearClipQueue" class="ghost" type="button">Limpar lista</button></div><div id="clipQueueList" class="clip-queue-list"><div class="clip-queue-empty">Seus trechos aparecerão aqui. Marque início e fim e clique em “Adicionar trecho à lista”.</div></div><button id="exportClipQueue" class="primary big" type="button" disabled>Exportar 0 cortes</button></section>
           </div>
         </div>
       </div>
@@ -196,7 +197,7 @@
 .platform-choice-name{display:inline-flex;align-items:center;gap:8px}.choice-platform-logo{width:22px;height:22px;display:inline-block;flex:0 0 22px}
 </style>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=10180"></script>
+<script src="app.js?v=10200"></script>
 </body></html>
 <style>
 /* v10.16.1 — editor de legendas */

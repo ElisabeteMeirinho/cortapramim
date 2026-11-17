@@ -884,6 +884,48 @@ def lives(request: Request):
     ]
 
 
+def _local_video_id(request: Request, video_id: str) -> bool:
+    """Local upload identifiers are scoped to their creator."""
+    return bool(re.fullmatch(r"local_[a-f0-9]{32}", video_id)) and (SOURCE_DIR / f"{video_id}.owner").exists() and (SOURCE_DIR / f"{video_id}.owner").read_text() == hashlib.sha256(_owner_id(request).encode()).hexdigest()
+
+
+@app.post("/api/sources/upload")
+async def upload_standalone_source(request: Request, file: UploadFile = File(...)):
+    if not request.session.get("user"):
+        raise HTTPException(401, "Faça login para enviar seu vídeo.")
+    ext = _safe_source_extension(file.filename)
+    video_id = "local_" + uuid.uuid4().hex
+    target = SOURCE_DIR / f"{video_id}.upload{ext}"
+    try:
+        await _stream_source_upload(file, target)
+        duration = _duration_seconds(target)
+        if duration <= 0:
+            raise HTTPException(422, "Não foi possível ler a duração deste vídeo.")
+        (SOURCE_DIR / f"{video_id}.owner").write_text(hashlib.sha256(_owner_id(request).encode()).hexdigest())
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return {"video_id": video_id, "source_mode": "upload", "duration_seconds": round(duration, 2), "filename": file.filename}
+
+
+async def _stream_source_upload(file: UploadFile, target: Path):
+    size = 0
+    try:
+        with target.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_SOURCE_UPLOAD_BYTES:
+                    raise HTTPException(413, f"Arquivo maior que o limite de {MAX_SOURCE_UPLOAD_BYTES // (1024*1024)} MB.")
+                out.write(chunk)
+        if size < 10000:
+            raise HTTPException(422, "O arquivo de vídeo está vazio ou incompleto.")
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+
 def _uploaded_source(video_id: str) -> Path | None:
     existing = [
         p for p in SOURCE_DIR.glob(f"{video_id}.upload.*")
@@ -2509,19 +2551,11 @@ def use_youtube_source(video_id: str, request: Request):
 async def upload_editor_source(video_id: str, request: Request, file: UploadFile = File(...)):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
-    if not request.session.get("youtube_access_token"):
-        raise HTTPException(401, "Conecte o YouTube.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise HTTPException(422, "Identificador do YouTube inválido.")
     ext = _safe_source_extension(file.filename)
     target = SOURCE_DIR / f"{video_id}.upload{ext}"
-    size = 0
-    with target.open("wb") as out:
-        while True:
-            chunk = await file.read(1024 * 1024)
-            if not chunk:
-                break
-            size += len(chunk)
-            out.write(chunk)
-    await file.close()
+    await _stream_source_upload(file, target)
     duration = _duration_seconds(target)
     request.session[f"source_mode:{video_id}"] = "upload"
     return {"ok": True, "video_id": video_id, "duration_seconds": round(duration, 2), "source_url": f"/media/sources/{target.name}", "source_mode": "upload"}
@@ -2532,7 +2566,12 @@ def prepare_editor_source(video_id: str, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
 
-    source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
+    if video_id.startswith("local_"):
+        if not _local_video_id(request, video_id):
+            raise HTTPException(404, "Arquivo não encontrado.")
+        source_mode = "upload"
+    else:
+        source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
     if source_mode == "upload":
         source = _uploaded_source(video_id)
         if source:
@@ -2544,6 +2583,8 @@ def prepare_editor_source(video_id: str, request: Request):
                 "source_url": f"/media/{rel}",
                 "source_mode": "upload",
             }
+        if video_id.startswith("local_"):
+            raise HTTPException(409, "O vídeo enviado não está mais disponível. Envie o arquivo novamente.")
         request.session.pop(f"source_mode:{video_id}", None)
 
     # IMPORTANTE: no modo YouTube o editor guiado NÃO baixa o vídeo inteiro.
@@ -2588,7 +2629,12 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
     if body.format not in {"short", "horizontal"}:
         raise HTTPException(422, "Formato inválido.")
 
-    source_mode = request.session.get(f"source_mode:{body.video_id}", "youtube")
+    if body.video_id.startswith("local_"):
+        if not _local_video_id(request, body.video_id):
+            raise HTTPException(404, "Arquivo não encontrado.")
+        source_mode = "upload"
+    else:
+        source_mode = request.session.get(f"source_mode:{body.video_id}", "youtube")
     job_id = int(datetime.now(timezone.utc).timestamp()*1000)
     requested_start = max(0.0, float(body.start_seconds))
     requested_end = float(body.end_seconds)
@@ -2610,7 +2656,7 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         end = min(requested_end, total)
         if end <= start:
             raise HTTPException(422, "O intervalo escolhido está fora da duração do vídeo.")
-        abs_subs=_subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
+        abs_subs=[] if body.video_id.startswith("local_") else _subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
         _make_clip(source, job_id, start, end-start, body.crop_x if body.format == "short" else None, body.format, subtitles=abs_subs, focus_sequence=body.focus_sequence, creator_box=body.creator_box, layout_mode=body.layout_mode)
         effective_source_mode = "guided_upload"
     else:
@@ -3012,6 +3058,56 @@ def _openai_highlights(body: JobCreate, request: Request | None = None):
 def _gemini_api_key() -> str:
     # Aceita o nome usado pelo Corta Pra Mim e o alias comum do Google AI Studio.
     return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+
+
+def _highlight_cache_path(request: Request, video_id: str) -> Path:
+    digest = hashlib.sha256(f"{_owner_id(request)}:{video_id}".encode()).hexdigest()
+    return SOURCE_DIR / f"analysis-{digest}.json"
+
+
+def _save_highlight_cache(request: Request, video_id: str, body: JobCreate, url: str, highlights: list[dict]):
+    path = _highlight_cache_path(request, video_id)
+    path.write_text(json.dumps({"settings": body.model_dump(), "url": url, "highlights": highlights}, ensure_ascii=False))
+
+
+def _load_highlight_cache(request: Request, video_id: str, body: JobCreate):
+    path = _highlight_cache_path(request, video_id)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+        if data.get("settings") == body.model_dump() and data.get("highlights"):
+            return data["url"], data["highlights"]
+    except (ValueError, OSError, KeyError):
+        return None
+    return None
+
+
+def _clear_highlight_cache(request: Request, video_id: str):
+    _highlight_cache_path(request, video_id).unlink(missing_ok=True)
+
+
+def _uploaded_ai_highlights(body: JobCreate, source: Path):
+    if not os.getenv("OPENAI_API_KEY"):
+        raise HTTPException(503, "Para analisar um arquivo enviado, configure OPENAI_API_KEY.")
+    duration = _duration_seconds(source)
+    transcript = []
+    for start in range(0, math.ceil(duration), 240):
+        segments = _openai_transcribe_interval(source, float(start), min(240., duration-start))
+        transcript.extend({"start": float(start)+float(x["start"]), "end": float(start)+float(x["end"]), "text": x["text"]} for x in segments)
+    if not transcript:
+        raise HTTPException(502, "Não consegui transcrever o áudio do arquivo enviado. Confira o áudio e tente novamente.")
+    candidates = _openai_text_candidates(body, transcript)
+    if not candidates:
+        raise HTTPException(422, "Não encontrei momentos com fala que atendam à duração selecionada. Tente um intervalo diferente.")
+    result = []
+    for h in candidates[:body.quantity]:
+        h = dict(h)
+        h.update({"subtitles": _subtitles_for_interval(transcript, h["start"], h["end"]),
+                  "crop_x": 0.5 if body.format == "short" else None,
+                  "creator_crop_x": None, "creator_box": None, "focus_sequence": [], "openai_model": "transcript"})
+        result.append(h)
+    return result
 
 
 def _ai_highlights(body: JobCreate, request: Request | None = None):
@@ -3434,9 +3530,29 @@ def create_job(body: JobCreate, request: Request):
     _assert_can_process(request)
     if body.min_seconds > body.max_seconds: raise HTTPException(422, "Duração mínima não pode ser maior que a máxima.")
     if body.format not in {"short", "horizontal"}: raise HTTPException(422, "Formato automático inválido.")
-    video_id, _ = _resolve_job_video(body)
-    youtube_url, highlights = _ai_highlights(body, request)
-    source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
+    if body.video_id.startswith("local_"):
+        if not _local_video_id(request, body.video_id) or not _uploaded_source(body.video_id):
+            raise HTTPException(403, "Arquivo enviado não pertence a esta conta ou não está disponível.")
+        video_id, youtube_url = body.video_id, None
+        source_mode = "upload"
+    else:
+        video_id, youtube_url = _resolve_job_video(body)
+        source_mode = request.session.get(f"source_mode:{video_id}", "youtube")
+    if source_mode == "upload":
+        uploaded_for_ai = _uploaded_source(video_id)
+        if not uploaded_for_ai:
+            raise HTTPException(409, "O arquivo enviado não está mais disponível.")
+        if video_id.startswith("local_"):
+            highlights = _uploaded_ai_highlights(body, uploaded_for_ai)
+        else:
+            cached = _load_highlight_cache(request, video_id, body)
+            if cached:
+                youtube_url, highlights = cached
+            else:
+                youtube_url, highlights = _ai_highlights(body, request)
+    else:
+        youtube_url, highlights = _ai_highlights(body, request)
+        _save_highlight_cache(request, video_id, body, youtube_url, highlights)
     new_jobs=[]; base_id=int(datetime.now(timezone.utc).timestamp()*1000)
 
     # Busca a faixa real de legendas/auto-legendas do YouTube uma única vez.
@@ -3483,7 +3599,11 @@ def create_job(body: JobCreate, request: Request):
                 _make_clip(uploaded,job_id,start,end-start,crop_x=h.get("crop_x") if body.format == "short" else None,output_format=body.format,subtitles=subtitles,focus_sequence=h.get("focus_sequence"),creator_crop_x=h.get("creator_crop_x"),creator_box=h.get("creator_box"),layout_mode="auto")
             else:
                 # Baixa somente o trecho necessário, limitado a 720p.
-                section_source = _download_youtube_section(video_id, original_start, original_end, job_id)
+                try:
+                    section_source = _download_youtube_section(video_id, original_start, original_end, job_id)
+                except HTTPException as capture_error:
+                    print(f"[capture] Trecho indisponível para {video_id}: {str(capture_error.detail)[:350]}")
+                    raise HTTPException(409, detail={"code": "SOURCE_UPLOAD_REQUIRED", "message": "O YouTube bloqueou ou não disponibilizou a captura deste trecho. Envie o vídeo original para continuar sem repetir a análise da IA."}) from capture_error
                 duration = max(1.0, original_end-original_start)
                 absolute_subtitles = _subtitles_for_interval(youtube_subtitles, original_start, original_end) if youtube_subtitles else h.get("subtitles", [])
                 if absolute_subtitles:
@@ -3513,6 +3633,8 @@ def create_job(body: JobCreate, request: Request):
         raise
 
     _consume_trial(request, video_id)
+    if not video_id.startswith("local_"):
+        _clear_highlight_cache(request, video_id)
     used_ai = "gemini" if any(h.get("gemini_model") for h in highlights) else ("openai" if os.getenv("OPENAI_API_KEY") else "gemini")
     return {
         "created": new_jobs,
@@ -3767,9 +3889,11 @@ def protected_media(media_path: str, request: Request):
     if not request.session.get("user"): raise HTTPException(401,"Faça login.")
     target=(MEDIA_DIR/media_path).resolve()
     if MEDIA_DIR.resolve() not in target.parents or not target.exists(): raise HTTPException(404,"Arquivo não encontrado.")
-    # Clips finais sempre exigem propriedade do job.
-    m=re.fullmatch(r"clips/clip-(\\d+)\\.mp4",media_path)
+    # Clips finais e uploads locais são isolados por usuário.
+    m=re.fullmatch(r"clips/clip-(\d+)\.mp4",media_path)
     if m and not _owned_job(request,int(m.group(1))): raise HTTPException(404,"Arquivo não encontrado.")
+    source_match=re.fullmatch(r"sources/(local_[a-f0-9]{32})\.upload\.[a-z0-9]+",media_path)
+    if source_match and not _local_video_id(request,source_match.group(1)): raise HTTPException(404,"Arquivo não encontrado.")
     return FileResponse(str(target))
 
 if FRONTEND_DIR.exists():
