@@ -334,3 +334,25 @@ body.landing-body{overflow-x:hidden}.landing{margin:0;max-width:none;padding:0 5
   #studio .editor-timeline .manual-timeline-scale{grid-template-columns:auto minmax(0,1fr) auto}
   #studio .editor-timeline .manual-timeline-scale span:nth-child(2){display:none}
 }
+
+
+/* v10.21.6 — legenda separada do título e alinhada ao MP4 */
+#studio .editor-caption-overlay{
+  position:absolute;left:6%;right:6%;bottom:16%;
+  z-index:8;display:flex;justify-content:center;align-items:center;
+  pointer-events:none;text-align:center;
+}
+#studio .editor-caption-overlay.is-empty{display:none}
+#studio .editor-caption-overlay span{
+  display:inline-block;max-width:88%;
+  padding:8px 13px;border-radius:8px;
+  background:rgba(0,0,0,.78);border:1px solid rgba(255,255,255,.14);
+  color:#fff;font-size:clamp(14px,1.6vw,23px);font-weight:800;
+  line-height:1.25;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;
+  text-shadow:0 1px 3px rgba(0,0,0,.85);box-shadow:0 3px 16px rgba(0,0,0,.25);
+}
+#studio .editor-text-overlay strong{padding:7px 12px;border-radius:7px;background:rgba(0,0,0,.62)}
+#studio .clip-queue-item.is-active{border-color:#68954f;background:linear-gradient(90deg,rgba(104,149,79,.16),rgba(104,149,79,.04));box-shadow:inset 0 0 0 1px rgba(104,149,79,.45)}
+#studio .clip-queue-item.is-active .clip-queue-number{background:#314b27;color:#e8f6dc}
+#studio #editorCaptionsGroup .editor-setting-help{line-height:1.5}
+@media(max-width:650px){#studio .editor-caption-overlay{left:4%;right:4%;bottom:14%}#studio .editor-caption-overlay span{max-width:94%;font-size:14px;padding:6px 9px}}
