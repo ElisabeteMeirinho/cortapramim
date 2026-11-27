@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=10.21.6" />
+  <link rel="stylesheet" href="styles.css?v=10.22.0" />
 </head>
 <body>
 <div class="noise"></div>
@@ -74,7 +74,7 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.21.6 · LEGENDAS E CORTE ATIVO</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
+  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.22.0 · LEGENDAS AUTOMÁTICAS OPENAI</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
   <div class="studio-grid studio-grid-revised">
     <form id="jobForm" class="panel form-card">
       <div class="studio-step-heading"><span>1</span><div><b>De onde vem o vídeo?</b><small>Escolha uma das opções abaixo.</small></div></div>
@@ -165,7 +165,7 @@
             </section>
             <section class="editor-inspector-panel" id="editorPanelStyle" hidden>
               <div class="editor-setting-group"><div class="editor-setting-title"><b>Texto e títulos</b><small>Texto será aplicado ao vídeo exportado.</small></div><label class="editor-field-label">Título sobre o vídeo<input id="editorOverlayText" type="text" maxlength="140" placeholder="Digite seu título"></label><label class="editor-field-label">Posição do título<select id="editorOverlayPosition"><option value="top">Superior</option><option value="center">Centralizado</option><option value="bottom">Inferior</option></select></label></div>
-              <div class="editor-setting-group" id="editorCaptionsGroup"><div class="editor-setting-title"><b>Legendas no vídeo</b><small>Texto fixo no rodapé durante todo o trecho.</small></div><label class="editor-field-label">Texto da legenda<textarea id="editorSubtitleText" rows="3" maxlength="250" placeholder="Digite a legenda que aparecerá no vídeo"></textarea></label><small class="editor-setting-help">A legenda aparece no rodapé da prévia e é gravada no MP4. As alterações atualizam o corte selecionado na lista. Ainda não é uma legenda palavra por palavra.</small></div>
+              <div class="editor-setting-group" id="editorCaptionsGroup"><div class="editor-setting-title"><b>Legendas automáticas</b><small>Transcreva somente o trecho selecionado com a API da OpenAI.</small></div><button id="generateAutoCaptions" type="button" class="primary editor-caption-generate">✨ Gerar legendas automaticamente</button><div class="editor-caption-actions"><button id="clearAutoCaptions" type="button" class="ghost" disabled>Limpar legendas geradas</button><span id="editorCaptionCount">Nenhuma legenda gerada</span></div><p id="editorCaptionStatus" class="editor-caption-status" role="status" aria-live="polite">A geração acontece somente quando você clicar. As legendas ficam sincronizadas com a fala e são gravadas no MP4.</p><div class="editor-setting-divider"></div><div class="editor-setting-title"><b>Legenda manual</b><small>Use este campo para uma frase fixa, caso não queira transcrever.</small></div><label class="editor-field-label">Texto da legenda<textarea id="editorSubtitleText" rows="3" maxlength="250" placeholder="Digite uma legenda fixa (opcional)"></textarea></label><small class="editor-setting-help">Ao digitar uma legenda manual, as legendas automáticas do corte atual são substituídas.</small></div>
               <div class="editor-setting-group" id="editorAudioGroup"><div class="editor-setting-title"><b>Áudio original</b><small>Controle o volume ou remova o som.</small></div><label class="editor-field-label">Volume <output id="editorVolumeValue">100%</output><input id="editorVolume" type="range" min="0" max="200" value="100"></label><label class="editor-check"><input id="editorMuteAudio" type="checkbox"> Remover áudio original</label></div>
               <div class="editor-setting-group"><div class="editor-setting-title"><b>Ajustes visuais</b><small>Prévia ao vivo e correção aplicada ao MP4 exportado.</small></div><label class="editor-field-label">Brilho <output id="editorBrightnessValue">0</output><input id="editorBrightness" type="range" min="-15" max="15" value="0"></label><label class="editor-field-label">Contraste <output id="editorContrastValue">100%</output><input id="editorContrast" type="range" min="70" max="130" value="100"></label><label class="editor-field-label">Saturação <output id="editorSaturationValue">100%</output><input id="editorSaturation" type="range" min="0" max="200" value="100"></label></div><div class="editor-setting-group editor-coming-soon"><div><b>Marca-d’água com imagem</b><small>Adicionar logotipo PNG/SVG sobre o vídeo.</small></div><span>Próxima etapa</span></div><div class="editor-setting-group editor-coming-soon"><div><b>Trilha sonora adicional</b><small>Enviar uma música e mixar com o áudio original.</small></div><span>Próxima etapa</span></div>
             </section>
@@ -231,7 +231,7 @@
 .platform-choice-name{display:inline-flex;align-items:center;gap:8px}.choice-platform-logo{width:22px;height:22px;display:inline-block;flex:0 0 22px}
 </style>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=10225"></script>
+<script src="app.js?v=10226"></script>
 </body></html>
 <style>
 /* v10.16.1 — editor de legendas */

@@ -356,3 +356,15 @@ body.landing-body{overflow-x:hidden}.landing{margin:0;max-width:none;padding:0 5
 #studio .clip-queue-item.is-active .clip-queue-number{background:#314b27;color:#e8f6dc}
 #studio #editorCaptionsGroup .editor-setting-help{line-height:1.5}
 @media(max-width:650px){#studio .editor-caption-overlay{left:4%;right:4%;bottom:14%}#studio .editor-caption-overlay span{max-width:94%;font-size:14px;padding:6px 9px}}
+
+/* v10.22.0 — controle de legendas automáticas */
+#studio .editor-caption-generate{width:100%;min-height:42px;display:flex;justify-content:center;align-items:center;gap:8px}
+#studio .editor-caption-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:9px;flex-wrap:wrap}
+#studio .editor-caption-actions button{font-size:10px;padding:7px 9px;min-height:32px}
+#studio #editorCaptionCount{font-size:10px;color:#9dbd8e}
+#studio .editor-caption-status{font-size:10px;line-height:1.5;color:#9ba996;margin:9px 0 0}
+#studio .editor-caption-status.is-error{color:#f1a49a}
+#studio .editor-caption-status.is-success{color:#a9d58c}
+#studio .editor-setting-divider{height:1px;background:#2b392d;margin:13px 0}
+#studio .editor-caption-overlay span{white-space:pre-wrap}
+@media(max-width:650px){#studio .editor-caption-actions{align-items:flex-start;flex-direction:column}}

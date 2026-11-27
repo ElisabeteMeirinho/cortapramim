@@ -217,6 +217,7 @@ class GuidedJobCreate(BaseModel):
     overlay_text: str = Field(default="", max_length=140)
     overlay_position: str = "top"
     subtitle_text: str = Field(default="", max_length=250)
+    auto_subtitles: list[dict] = Field(default_factory=list, max_length=800)
     brightness: float = Field(default=0, ge=-0.15, le=0.15)
     contrast: float = Field(default=1, ge=0.7, le=1.3)
     saturation: float = Field(default=1, ge=0, le=2)
@@ -231,6 +232,11 @@ class GuidedPreviewCreate(BaseModel):
     video_id: str
     center_seconds: float = Field(ge=0)
     window_seconds: int = Field(ge=10, le=60, default=30)
+
+class EditorTranscribeCreate(BaseModel):
+    video_id: str
+    start_seconds: float = Field(ge=0)
+    end_seconds: float = Field(gt=0)
 
 class GuidedSuggestionCreate(BaseModel):
     video_id: str
@@ -2227,7 +2233,7 @@ def _youtube_auto_subtitles(video_id: str, request: Request | None = None) -> li
     return []
 
 
-def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: float | None = None) -> list[dict]:
+def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: float | None = None, model_override: str | None = None) -> list[dict]:
     """Transcreve somente o trecho já necessário para o corte.
 
     É fallback de legenda, não mecanismo de descoberta da live inteira. Assim evitamos
@@ -2253,7 +2259,7 @@ def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: floa
             print(f"[transcribe] ffmpeg falhou: {proc.stderr[-700:]}")
             return []
 
-        model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1").strip() or "whisper-1"
+        model = (model_override or os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")).strip() or "whisper-1"
         with audio_path.open("rb") as fh:
             files = {"file": (audio_path.name, fh, "audio/mpeg")}
             data = {"model": model, "response_format": "verbose_json"}
@@ -2371,6 +2377,30 @@ def _subtitles_for_interval(subtitles: list[dict], start: float, end: float) -> 
             continue
         selected.append({"start": a, "end": b, "text": str(item.get("text") or "").strip()})
     return selected
+
+
+def _absolute_clip_subtitles(subtitles: list[dict] | None, original_start: float, clip_seconds: float) -> list[dict]:
+    """Converte timestamps relativos ao corte em timestamps absolutos do vídeo original."""
+    result = []
+    for item in subtitles or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            start = float(item.get("start", 0))
+            end = float(item.get("end", 0))
+        except (TypeError, ValueError):
+            continue
+        text = re.sub(r"\s+", " ", str(item.get("text") or "")).strip()
+        start = max(0.0, start)
+        end = min(float(clip_seconds), end)
+        if not text or end <= start:
+            continue
+        result.append({
+            "start": round(float(original_start) + start, 3),
+            "end": round(float(original_start) + end, 3),
+            "text": text[:220],
+        })
+    return result
 
 
 def _relative_subtitles(subtitles: list[dict] | None, original_start: float) -> list[dict]:
@@ -2647,6 +2677,114 @@ def prepare_editor_source(video_id: str, request: Request):
     }
 
 
+@app.post("/api/editor/transcribe")
+def transcribe_editor_clip(body: EditorTranscribeCreate, request: Request):
+    """Transcreve somente o intervalo selecionado no editor via OpenAI Audio API."""
+    if not request.session.get("user"):
+        raise HTTPException(401, "Faça login para gerar legendas.")
+    if not os.getenv("OPENAI_API_KEY"):
+        raise HTTPException(503, "A chave OPENAI_API_KEY não está configurada no Render.")
+    if body.end_seconds <= body.start_seconds:
+        raise HTTPException(422, "O fim do corte precisa ser maior que o início.")
+
+    requested_duration = float(body.end_seconds - body.start_seconds)
+    if requested_duration > 600:
+        raise HTTPException(422, "A geração de legendas está limitada a 10 minutos por vez.")
+
+    source = None
+    temporary_section = None
+    start = float(body.start_seconds)
+    end = float(body.end_seconds)
+    try:
+        if body.video_id.startswith("local_"):
+            if not _local_video_id(request, body.video_id):
+                raise HTTPException(404, "Arquivo não encontrado ou sem permissão.")
+            source = _uploaded_source(body.video_id)
+            if not source:
+                raise HTTPException(409, "O vídeo enviado não está mais disponível. Envie-o novamente.")
+            total = _duration_seconds(source)
+            start = max(0.0, min(start, max(0.0, total - 0.1)))
+            end = max(start, min(end, total))
+            duration = end - start
+            if duration <= 0:
+                raise HTTPException(422, "O intervalo selecionado está fora da duração do vídeo.")
+            transcribe_start = start
+        else:
+            source_mode = request.session.get(f"source_mode:{body.video_id}", "youtube")
+            if source_mode == "upload":
+                source = _uploaded_source(body.video_id)
+                if not source:
+                    raise HTTPException(409, "O vídeo enviado não está mais disponível. Envie-o novamente.")
+                total = _duration_seconds(source)
+                start = max(0.0, min(start, max(0.0, total - 0.1)))
+                end = max(start, min(end, total))
+                duration = end - start
+                if duration <= 0:
+                    raise HTTPException(422, "O intervalo selecionado está fora da duração do vídeo.")
+                transcribe_start = start
+            else:
+                section_id = int(datetime.now(timezone.utc).timestamp() * 1000)
+                temporary_section = _download_youtube_section(body.video_id, start, end, section_id)
+                source = temporary_section
+                duration = _duration_seconds(source)
+                transcribe_start = 0.0
+
+        # whisper-1 remains the OpenAI API option that currently returns timed segments.
+        # The newer gpt-transcribe model returns transcript text but not these subtitle timestamps.
+        cache_material = f"{body.video_id}:{start:.3f}:{end:.3f}:{source.stat().st_mtime_ns}:{source.stat().st_size}:whisper-1"
+        cache_key = hashlib.sha1(cache_material.encode("utf-8")).hexdigest()[:24]
+        cache_path = SOURCE_DIR / f"openai-captions-{cache_key}.json"
+        if cache_path.exists():
+            try:
+                segments = json.loads(cache_path.read_text(encoding="utf-8"))
+            except Exception:
+                segments = []
+        else:
+            segments = _openai_transcribe_interval(
+                source, transcribe_start, duration, model_override="whisper-1"
+            )
+            if segments:
+                try:
+                    cache_path.write_text(json.dumps(segments, ensure_ascii=False), encoding="utf-8")
+                except OSError:
+                    pass
+
+        if not segments:
+            raise HTTPException(
+                422,
+                "Não encontrei fala nesse trecho ou a transcrição falhou. Confira o áudio e tente novamente.",
+            )
+
+        cleaned = []
+        for segment in segments:
+            try:
+                segment_start = max(0.0, float(segment.get("start", 0)))
+                segment_end = min(float(duration), float(segment.get("end", 0)))
+            except (TypeError, ValueError):
+                continue
+            text = re.sub(r"\s+", " ", str(segment.get("text") or "")).strip()
+            if text and segment_end > segment_start:
+                cleaned.append({
+                    "start": round(segment_start, 3),
+                    "end": round(segment_end, 3),
+                    "text": text[:220],
+                })
+        if not cleaned:
+            raise HTTPException(422, "A OpenAI não retornou segmentos de legenda para esse trecho.")
+        return {
+            "segments": cleaned,
+            "duration_seconds": round(duration, 3),
+            "model": "whisper-1",
+            "cached": cache_path.exists(),
+        }
+    finally:
+        if temporary_section:
+            try:
+                temporary_section.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 @app.post("/api/editor/preview")
 def create_guided_preview(body: GuidedPreviewCreate, request: Request):
     if not request.session.get("user"):
@@ -2703,7 +2841,10 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         if end <= start:
             raise HTTPException(422, "O intervalo escolhido está fora da duração do vídeo.")
         abs_subs=[] if body.video_id.startswith("local_") else _subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
-        if body.subtitle_text.strip():
+        generated_abs_subs = _absolute_clip_subtitles(body.auto_subtitles, start, end-start)
+        if generated_abs_subs:
+            abs_subs = generated_abs_subs
+        elif body.subtitle_text.strip():
             abs_subs = [{"start": start, "end": end, "text": body.subtitle_text.strip()}]
         _make_clip(
             source, job_id, start, end-start, body.crop_x if body.format != "horizontal" else None,
@@ -2720,7 +2861,10 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         section_source = _download_youtube_section(body.video_id, start, end, job_id)
         try:
             abs_subs=_subtitles_for_interval(_youtube_auto_subtitles(body.video_id),start,end)
-            if body.subtitle_text.strip():
+            generated_abs_subs = _absolute_clip_subtitles(body.auto_subtitles, start, end-start)
+            if generated_abs_subs:
+                abs_subs = generated_abs_subs
+            elif body.subtitle_text.strip():
                 abs_subs = [{"start": start, "end": end, "text": body.subtitle_text.strip()}]
             rel_subs=_relative_subtitles(abs_subs,start)
             _make_clip(
