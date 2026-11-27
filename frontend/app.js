@@ -6,7 +6,7 @@ const PLATFORM_LOGOS={
   tiktok:`<svg class="choice-platform-logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#000"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#25F4EE" transform="translate(-.5,.3)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#FE2C55" transform="translate(.5,-.2)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#fff"/></svg>`
 };
 let videos=[]; let currentFilter='all'; let currentUser=null; let youtubeConnected=false; let youtubeCaptionsReconnect=false; let socialStatus={instagram:{connected:false},tiktok:{connected:false}}; let jobsById={};
-const $=s=>document.querySelector(s); const $=s=>document.querySelectorAll(s);
+const $=s=>document.querySelector(s); const $$=s=>document.querySelectorAll(s);
 /* Navegação resiliente dos painéis do editor */
 document.addEventListener('click',event=>{
   const button=event.target.closest('[data-editor-tab]');
