@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=10.21.1" />
+  <link rel="stylesheet" href="styles.css?v=10.21.2" />
 </head>
 <body>
 <div class="noise"></div>
@@ -74,7 +74,7 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.21.1 · AJUSTE DE FORMATOS</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
+  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.21.2 · AJUSTE DE ENQUADRAMENTO</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
   <div class="studio-grid studio-grid-revised">
     <form id="jobForm" class="panel form-card">
       <div class="studio-step-heading"><span>1</span><div><b>De onde vem o vídeo?</b><small>Escolha uma das opções abaixo.</small></div></div>
@@ -160,7 +160,7 @@
             <div class="editor-inspector-tabs" role="tablist" aria-label="Painéis do editor"><button type="button" class="editor-inspector-tab active" data-editor-tab="edit" role="tab" aria-selected="true">Edição</button><button type="button" class="editor-inspector-tab" data-editor-tab="style" role="tab" aria-selected="false">Estilo</button><button type="button" class="editor-inspector-tab" data-editor-tab="publication" role="tab" aria-selected="false">Publicação</button></div>
             <section class="editor-inspector-panel" id="editorPanelEdit">
               <div class="editor-setting-group"><div class="editor-setting-title"><b>Formato do vídeo</b><small>Escolha a proporção de saída.</small></div><div class="editor-format-grid"><button type="button" class="format-btn active" data-format="short"><b>9:16</b><small>Shorts / Reels</small></button><button type="button" class="format-btn" data-format="horizontal"><b>16:9</b><small>YouTube / PC</small></button><button type="button" class="format-btn" data-format="square"><b>1:1</b><small>Feed</small></button><button type="button" class="format-btn" data-format="portrait"><b>4:5</b><small>Instagram</small></button></div><p class="editor-setting-help" id="formatHelp">Formato vertical 9:16 para Shorts e Reels.</p></div>
-              <div class="editor-setting-group" id="cropControls"><div class="editor-setting-title"><b>Corte e enquadramento</b><small>Arraste a moldura sobre o preview.</small></div><input id="cropX" type="range" min="0" max="100" step="1" value="50"><div class="editor-setting-readout"><span>Esquerda</span><b id="cropPositionLabel">Centro</b><span>Direita</span></div><div class="editor-setting-pills"><span>Preencher quadro</span><span>Sem barras pretas</span></div></div>
+              <div class="editor-setting-group" id="cropControls"><div class="editor-setting-title"><b>Corte e enquadramento</b><small>Arraste a moldura sobre o preview.</small></div><input id="cropX" type="range" min="8" max="92" step="1" value="50"><p id="cropPositionHelp" class="editor-setting-help">A barrinha e a moldura percorrem a mesma área de corte da exportação.</p><div class="editor-setting-readout"><span>Esquerda</span><b id="cropPositionLabel">Centro</b><span>Direita</span></div><div class="editor-setting-pills"><span>Preencher quadro</span><span>Sem barras pretas</span></div></div>
               <div class="editor-setting-group"><div class="editor-setting-title"><b>Organização dos cortes</b><small>Você pode ajustar a ordem na lista.</small></div><div class="editor-setting-note">Os trechos são exportados individualmente e entram na fila de Aprovações.</div></div>
             </section>
             <section class="editor-inspector-panel" id="editorPanelStyle" hidden>
@@ -231,7 +231,7 @@
 .platform-choice-name{display:inline-flex;align-items:center;gap:8px}.choice-platform-logo{width:22px;height:22px;display:inline-block;flex:0 0 22px}
 </style>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=10222"></script>
+<script src="app.js?v=10223"></script>
 </body></html>
 <style>
 /* v10.16.1 — editor de legendas */

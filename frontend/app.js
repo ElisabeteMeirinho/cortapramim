@@ -448,19 +448,45 @@ $('#manualTimelineTrack')?.addEventListener('pointerup',endTimelineDrag);
 $('#manualTimelineTrack')?.addEventListener('pointercancel',endTimelineDrag);
 $('#manualTimelineTrack')?.addEventListener('keydown',e=>{const handle=e.target.closest('[data-timeline-handle]');if(!guidedTotal||!handle||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const which=handle.dataset.timelineHandle,current=which==='start'?+$('#guidedStart').value:+$('#guidedEnd').value,step=e.shiftKey?5:1;let next=current;if(e.key==='ArrowLeft')next-=step;if(e.key==='ArrowRight')next+=step;if(e.key==='Home')next=0;if(e.key==='End')next=guidedTotal;setTimelineBoundary(which,next)});
 function syncGuided(fromText=false){if(!guidedTotal)return;let a=fromText?parseClock($('#guidedStartText').value):+$('#guidedStart').value;let b=fromText?parseClock($('#guidedEndText').value):+$('#guidedEnd').value;if(a==null||b==null)return;a=Math.max(0,Math.min(a,guidedTotal-1));const maxLen=guidedFormat==='short'?180:600;b=Math.max(a+1,Math.min(b,guidedTotal,a+maxLen));$('#guidedStart').value=a;$('#guidedEnd').value=b;$('#guidedStartText').value=clock(a);$('#guidedEndText').value=clock(b);$('#guidedDuration').textContent=`${Math.round(b-a)}s`;updateManualTimeline();}
-function cropLabel(v){return v<33?'Esquerda':v>67?'Direita':'Centro'}
-function updateCrop(){const w=$('#cropWindow');if(!w)return;const v=Math.max(0,Math.min(100,+$('#cropX').value||50));const cfg={short:{label:'9:16',width:33.75},horizontal:{label:'16:9',width:100},square:{label:'1:1',width:56.25},portrait:{label:'4:5',width:45}}[guidedFormat]||{label:'9:16',width:33.75};w.classList.toggle('horizontal',guidedFormat==='horizontal');w.classList.toggle('square',guidedFormat==='square');w.classList.toggle('portrait',guidedFormat==='portrait');w.style.width=`${cfg.width}%`;w.style.left=guidedFormat==='horizontal'?'0':`${(v/100)*(100-cfg.width)}%`;w.setAttribute('aria-valuenow',String(Math.round(v)));w.querySelector('span').textContent=cfg.label;if($('#cropPositionLabel'))$('#cropPositionLabel').textContent=guidedFormat==='horizontal'?'Quadro completo':cropLabel(v);}
+function cropLabel(v){const p=Math.max(0,Math.min(100,((Number(v)||50)-8)/84*100));return p<33?'Esquerda':p>67?'Direita':'Centro'}
+function getCropGeometry(){
+ const stage=$('#editorStage'),video=$('#guidedVideo');if(!stage||!video)return null;
+ const sw=stage.clientWidth,sh=stage.clientHeight;if(!sw||!sh)return null;
+ const vw=video.videoWidth||16,vh=video.videoHeight||9,scale=Math.min(sw/vw,sh/vh);
+ const renderW=vw*scale,renderH=vh*scale,originX=(sw-renderW)/2,originY=(sh-renderH)/2;
+ const ratio=({short:9/16,horizontal:16/9,square:1,portrait:4/5})[guidedFormat]||9/16;
+ let cropW=renderW,cropH=renderH,maxShift=0;
+ if(guidedFormat!=='horizontal'){if(vw/vh>ratio){cropH=renderH;cropW=renderH*ratio;maxShift=Math.max(0,renderW-cropW)}else{cropW=renderW;cropH=Math.min(renderH,renderW/ratio)}}
+ const value=Math.max(8,Math.min(92,Number($('#cropX')?.value??50))),progress=(value-8)/84;
+ return {originX,originY,renderW,renderH,cropW,cropH,maxShift,left:originX+maxShift*progress,top:originY+(renderH-cropH)/2};
+}
+function updateCrop(){
+ const w=$('#cropWindow');if(!w)return;const g=getCropGeometry();if(!g)return;
+ const labels={short:'9:16',horizontal:'16:9',square:'1:1',portrait:'4:5'};
+ w.classList.toggle('horizontal',guidedFormat==='horizontal');
+ w.style.left=g.left+'px';w.style.top=g.top+'px';w.style.width=g.cropW+'px';w.style.height=g.cropH+'px';w.style.bottom='auto';
+ w.setAttribute('aria-valuenow',String(Math.round(Number($('#cropX')?.value||50))));w.querySelector('span').textContent=labels[guidedFormat]||'9:16';
+ const slider=$('#cropX'),help=$('#cropPositionHelp'),readout=$('#cropPositionLabel'),movable=g.maxShift>1&&guidedFormat!=='horizontal';
+ if(slider)slider.disabled=!movable;
+ if(help)help.textContent=movable?'Arraste a moldura ou a barrinha. Os dois movimentos usam a mesma escala da exportação.':'Este formato já ocupa toda a largura do vídeo. Não há deslocamento horizontal disponível.';
+ if(readout)readout.textContent=guidedFormat==='horizontal'?'Quadro completo':movable?cropLabel(Number(slider.value)):'Sem recorte horizontal';
+}
 function setInlineLoading(message,{busy=false,error=false}={}){const box=$('#inlineLoading');if(!box)return;box.hidden=false;box.classList.toggle('busy',busy);box.classList.toggle('error',error);const copy=box.querySelector('.loading-copy');if(copy)copy.textContent=message;else box.textContent=message;}
-function setCropFromClientX(clientX){if(guidedFormat==='horizontal')return;const stage=$('#editorStage'),w=$('#cropWindow');if(!stage||!w)return;const sr=stage.getBoundingClientRect(),wr=w.getBoundingClientRect();const maxLeft=Math.max(1,sr.width-wr.width);const desired=clientX-sr.left-wr.width/2;const left=Math.max(0,Math.min(maxLeft,desired));const pct=(left/maxLeft)*100;$('#cropX').value=pct;updateCrop();}
+function setCropFromClientX(clientX){
+ const g=getCropGeometry(),slider=$('#cropX');if(!g||!slider||g.maxShift<=1)return;
+ const sr=$('#editorStage').getBoundingClientRect(),desiredLeft=clientX-sr.left-g.cropW/2;
+ const offset=Math.max(0,Math.min(g.maxShift,desiredLeft-g.originX));
+ slider.value=String(Math.round(8+(offset/g.maxShift)*84));updateCrop();
+}
 let cropDragging=false;
-function beginCropDrag(e){if(guidedFormat==='horizontal')return;cropDragging=true;const w=$('#cropWindow');w.classList.add('dragging');try{w.setPointerCapture(e.pointerId)}catch{}setCropFromClientX(e.clientX);e.preventDefault();}
+function beginCropDrag(e){const g=getCropGeometry();if(!g||g.maxShift<=1)return;cropDragging=true;const w=$('#cropWindow');w.classList.add('dragging');try{w.setPointerCapture(e.pointerId)}catch{}setCropFromClientX(e.clientX);e.preventDefault();}
 function moveCropDrag(e){if(!cropDragging)return;setCropFromClientX(e.clientX);e.preventDefault();}
 function endCropDrag(e){if(!cropDragging)return;cropDragging=false;const w=$('#cropWindow');w?.classList.remove('dragging');try{w?.releasePointerCapture(e.pointerId)}catch{}}
 
 function setFormat(format){const allowed=['short','horizontal','square','portrait'];guidedFormat=allowed.includes(format)?format:'short';const labels={short:'9:16',horizontal:'16:9',square:'1:1',portrait:'4:5'};const help={short:'Vertical para Shorts e Reels. Arraste a moldura para escolher o enquadramento.',horizontal:'Horizontal para YouTube e desktop. O quadro completo é mantido.',square:'Quadrado para publicações no feed.',portrait:'Vertical 4:5 para posts do Instagram.'};$('[data-format]').forEach(b=>b.classList.toggle('active',b.dataset.format===guidedFormat));if($('#formatBadge'))$('#formatBadge').textContent=labels[guidedFormat];if($('#formatHelp'))$('#formatHelp').textContent=help[guidedFormat];if($('#cropControls'))$('#cropControls').hidden=guidedFormat==='horizontal';if($('#generateGuided'))$('#generateGuided').textContent='＋ Adicionar trecho à lista';updateCrop();}
 async function resetSourceToYoutube(){const id=$('#sourceVideo').value;if(!id)return;try{await api(`/api/editor/source/${encodeURIComponent(id)}/use-youtube`,{method:'POST'});hideSourceUpload();const badge=$('#sourceOriginBadge');if(badge){badge.hidden=true;badge.textContent=''}const autoStatus=$('#autoUploadStatus');if(autoStatus){autoStatus.hidden=true;autoStatus.textContent=''}setCreateState('', '');toast('Fonte redefinida para YouTube');if(cutMode==='guided')prepareInlineEditor();}catch(e){console.error(e);toast('Não consegui redefinir a fonte')}}
-function hideSourceUpload(){const box=$('#sourceUploadFallback');if(box)box.hidden=true;const input=$('#sourceUploadFile');if(input)input.value='';}
-function showSourceUpload(message){const box=$('#sourceUploadFallback');if(!box)return;box.hidden=false;const copy=$('#sourceUploadMessage');if(copy)copy.textContent=message||'O YouTube bloqueou a captura automática no servidor. Envie o arquivo original deste vídeo para continuar.';}
+function hideSourceUpload(){const box=$('#sourceUploadFallback');if(box){box.hidden=true;box.classList.remove('error')}const input=$('#sourceUploadFile');if(input)input.value='';}
+function showSourceUpload(message){const box=$('#sourceUploadFallback');if(!box)return;box.classList.add('error');box.hidden=false;const copy=$('#sourceUploadMessage');if(copy)copy.textContent=message||'O YouTube bloqueou a captura automática no servidor. Envie o arquivo original deste vídeo para continuar.';}
 async function uploadSourceFileForVideo(file,videoId){
   if(!file||!videoId)throw new Error('Escolha um vídeo do YouTube e um arquivo para enviar.');
   const form=new FormData();form.append('file',file);
@@ -527,8 +553,56 @@ function applyGuidedSource(src){
   const badge=$('#sourceOriginBadge');if(badge){badge.hidden=false;badge.textContent=src.source_mode==='upload'?'Fonte: arquivo enviado':'Fonte: player do YouTube · sem baixar o vídeo inteiro'}
   $('#inlineEditorBody').hidden=false;
 }
-async function prepareInlineEditor(){if(cutMode!=='guided')return;const id=$('#sourceVideo').value;hideSourceUpload();if(!id){setInlineLoading('Escolha um vídeo de origem para começar.');$('#inlineEditorBody').hidden=true;return}setInlineLoading('Preparando vídeo…',{busy:true});$('#inlineEditorBody').hidden=true;try{const src=await api(`/api/editor/source/${encodeURIComponent(id)}`);applyGuidedSource(src);}catch(e){console.error(e);if(e.code==='SOURCE_UPLOAD_REQUIRED'||e.status===409){setInlineLoading('A captura automática foi bloqueada pelo YouTube neste servidor.',{error:true});showSourceUpload(e.message);return}setInlineLoading(`Não consegui preparar o vídeo: ${String(e.message||'erro desconhecido').slice(0,180)}`,{error:true});}}
-async function openManualUpload(){const file=$('#standaloneFile')?.files?.[0];if(!file){toast('Escolha primeiro um vídeo MP4 ou MOV.');return}const btn=$('#loadManualSource'),status=$('#manualUploadStatus');btn.disabled=true;btn.textContent='Enviando vídeo…';if(status){status.hidden=false;status.textContent='Enviando seu vídeo para o editor…';status.className='create-status'}try{const form=new FormData();form.append('file',file);const response=await fetch(API+'/api/sources/upload',{method:'POST',credentials:'include',body:form});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:(data.detail?.message||'Não consegui enviar o vídeo.'));manualSourceId=data.video_id;manualSourceName=file.name;manualClipQueue=[];manualEditingIndex=null;renderManualClipQueue();const src=await api(`/api/editor/source/${encodeURIComponent(manualSourceId)}`);applyGuidedSource(src);if($('#editorPreviewFileName'))$('#editorPreviewFileName').textContent=file.name;document.querySelector('.studio-grid-revised')?.classList.add('source-loaded');$('#inlineGuided').hidden=false;$('#autoOptions').hidden=true;document.querySelector('.studio-grid-revised')?.classList.add('guided-active');if(status){status.textContent='Vídeo carregado. Agora marque os trechos que deseja exportar.';status.className='create-status success'}toast('Vídeo pronto para edição ✂')}catch(e){console.error(e);if(status){status.hidden=false;status.textContent=e.message||'Falha ao enviar o vídeo.';status.className='create-status error'}toast(e.message||'Não consegui abrir o vídeo')}finally{btn.disabled=false;btn.textContent='Abrir vídeo no editor'}}
+let editorSourceRequestSequence=0;
+async function prepareInlineEditor(){
+ if(cutMode!=='guided')return;
+ const requestId=++editorSourceRequestSequence,id=$('#sourceVideo').value;
+ hideSourceUpload();
+ if(!id){setInlineLoading('Escolha um vídeo de origem para começar.');$('#inlineEditorBody').hidden=true;return}
+ setInlineLoading('Preparando vídeo…',{busy:true});$('#inlineEditorBody').hidden=true;
+ try{
+  const src=await api('/api/editor/source/'+encodeURIComponent(id));
+  if(requestId!==editorSourceRequestSequence)return;
+  applyGuidedSource(src);
+ }catch(e){
+  if(requestId!==editorSourceRequestSequence)return;
+  console.error(e);
+  if(e.code==='SOURCE_UPLOAD_REQUIRED'||e.status===409){setInlineLoading('A captura automática foi bloqueada pelo YouTube neste servidor.',{error:true});showSourceUpload(e.message);return}
+  setInlineLoading('Não consegui preparar o vídeo: '+String(e.message||'erro desconhecido').slice(0,180),{error:true});
+ }
+}
+async function openManualUpload(){
+ const file=$('#standaloneFile')?.files?.[0];if(!file){toast('Escolha primeiro um vídeo MP4 ou MOV.');return}
+ const requestId=++editorSourceRequestSequence,btn=$('#loadManualSource'),status=$('#manualUploadStatus');
+ hideSourceUpload();const staleLoading=$('#inlineLoading');if(staleLoading){staleLoading.hidden=true;staleLoading.classList.remove('busy','error')}
+ btn.disabled=true;btn.textContent='Enviando vídeo…';
+ if(status){status.hidden=false;status.textContent='Enviando seu vídeo para o editor…';status.className='create-status'}
+ try{
+  const form=new FormData();form.append('file',file);
+  const response=await fetch(API+'/api/sources/upload',{method:'POST',credentials:'include',body:form});
+  const data=await response.json().catch(()=>({}));
+  if(requestId!==editorSourceRequestSequence)return;
+  if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:(data.detail?.message||'Não consegui enviar o vídeo.'));
+  manualSourceId=data.video_id;manualSourceName=file.name;manualClipQueue=[];manualEditingIndex=null;renderManualClipQueue();
+  const src=await api('/api/editor/source/'+encodeURIComponent(manualSourceId));
+  if(requestId!==editorSourceRequestSequence)return;
+  if(src.source_mode!=='upload')throw new Error('O servidor não reconheceu o arquivo enviado como fonte local.');
+  applyGuidedSource(src);hideSourceUpload();
+  if($('#sourceUploadFallback'))$('#sourceUploadFallback').hidden=true;
+  if($('#inlineLoading'))$('#inlineLoading').hidden=true;
+  if($('#editorPreviewFileName'))$('#editorPreviewFileName').textContent=file.name;
+  document.querySelector('.studio-grid-revised')?.classList.add('source-loaded','guided-active');
+  $('#inlineGuided').hidden=false;$('#inlineEditorBody').hidden=false;$('#autoOptions').hidden=true;
+  if(status){status.textContent='Vídeo carregado. Agora marque os trechos que deseja exportar.';status.className='create-status success'}
+  toast('Vídeo pronto para edição ✂');
+ }catch(e){
+  if(requestId!==editorSourceRequestSequence)return;
+  console.error(e);
+  if(status){status.hidden=false;status.textContent=e.message||'Falha ao enviar o vídeo.';status.className='create-status error'}
+  toast(e.message||'Não consegui abrir o vídeo');
+ }finally{if(requestId===editorSourceRequestSequence){btn.disabled=false;btn.textContent='Abrir vídeo no editor'}}
+}
+
 $('#loadManualSource')?.addEventListener('click',openManualUpload);
 $('#changeManualSource')?.addEventListener('click',()=>{document.querySelector('.studio-grid-revised')?.classList.remove('source-loaded');$('#jobForm')?.scrollIntoView({behavior:'smooth',block:'center'});});
 
@@ -541,7 +615,7 @@ $$('[data-format]').forEach(btn=>btn.addEventListener('click',()=>setFormat(btn.
 $('#guidedStart')?.addEventListener('input',()=>syncGuided());$('#guidedEnd')?.addEventListener('input',()=>syncGuided());$('#guidedStartText')?.addEventListener('change',()=>syncGuided(true));$('#guidedEndText')?.addEventListener('change',()=>syncGuided(true));
 $('#guidedStart')?.addEventListener('change',()=>seekGuidedPreview(+$('#guidedStart').value,false));
 $('#cropWindow')?.addEventListener('pointerdown',beginCropDrag);$('#cropWindow')?.addEventListener('pointermove',moveCropDrag);$('#cropWindow')?.addEventListener('pointerup',endCropDrag);$('#cropWindow')?.addEventListener('pointercancel',endCropDrag);
-$('#cropWindow')?.addEventListener('keydown',e=>{if(guidedFormat!=='short'||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();const delta=e.key==='ArrowLeft'?-2:2;$('#cropX').value=Math.max(0,Math.min(100,(+$('#cropX').value||50)+delta));updateCrop();});
+$('#cropWindow')?.addEventListener('keydown',e=>{const g=getCropGeometry();if(!g||g.maxShift<=1||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();const delta=e.key==='ArrowLeft'?-2:2;$('#cropX').value=Math.max(8,Math.min(92,(+$('#cropX').value||50)+delta));updateCrop();});
 $('#loadLocalPreview')?.addEventListener('click',async()=>{const id=$('#sourceVideo').value;if(!id)return toast('Escolha um vídeo');const btn=$('#loadLocalPreview');const center=guidedCurrentTime()||(+$('#guidedStart').value||0);btn.disabled=true;btn.textContent='⏳ Carregando 30s…';try{const r=await api('/api/editor/preview',{method:'POST',body:JSON.stringify({video_id:id,center_seconds:center,window_seconds:30})});guidedPreviewWindow={start:r.start_seconds,end:r.end_seconds};guidedSuggestions=[], guidedActiveSuggestion=null;$('#guidedSuggestions').innerHTML='';$('#aiPreviewMoments').hidden=false;$('#generateSuggested').hidden=true;if(ytGuidedPlayer?.pauseVideo)ytGuidedPlayer.pauseVideo();const wrap=$('#guidedYoutubeWrap'),v=$('#guidedVideo');if(wrap)wrap.hidden=true;v.hidden=false;v.src=API+r.preview_url;v.dataset.previewOffset=String(r.start_seconds);v.currentTime=Math.max(0,center-r.start_seconds);await v.play().catch(()=>{});toast('Prévia local carregada ⚡')}catch(e){console.error(e);toast('Não consegui carregar a prévia local')}finally{btn.disabled=false;btn.textContent='⚡ Carregar prévia local de 30s'}});
 $('#aiPreviewMoments')?.addEventListener('click',async()=>{if(!guidedPreviewWindow)return toast('Carregue primeiro uma prévia de 30s');const btn=$('#aiPreviewMoments');btn.disabled=true;btn.textContent='✨ Analisando estes 30s…';try{const r=await api('/api/editor/preview/suggestions',{method:'POST',body:JSON.stringify({video_id:$('#sourceVideo').value,start_seconds:guidedPreviewWindow.start,end_seconds:guidedPreviewWindow.end,quantity:3})});guidedSuggestions=r.suggestions||[];$('#guidedSuggestions').innerHTML=guidedSuggestions.map((x,i)=>`<label style="display:block;padding:10px;margin-top:8px;border:1px solid rgba(170,220,110,.22);border-radius:10px"><input type="checkbox" class="guided-suggestion-check" data-i="${i}" checked> <b>${escapeHtml(x.title)}</b> <small>${clock(x.start)}–${clock(x.end)} · IA ${x.score}/100</small><br><span>${escapeHtml(x.reason||'')}</span> <button type="button" class="ghost" style="margin-top:6px" onclick="useGuidedSuggestion(${i})">Usar este trecho</button></label>`).join('');$('#generateSuggested').hidden=!guidedSuggestions.length;toast(`${guidedSuggestions.length} sugestões encontradas ✨`)}catch(e){console.error(e);toast(e?.message||'A IA não conseguiu analisar estes 30s')}finally{btn.disabled=false;btn.textContent='✨ IA: melhores momentos destes 30s'}});
 function useGuidedSuggestion(i){const x=guidedSuggestions[i];if(!x)return;guidedActiveSuggestion=x;$('#guidedStart').value=x.start;$('#guidedEnd').value=x.end;if(x.crop_x!=null)$('#cropX').value=Math.round(x.crop_x*100);syncGuided();updateCrop();seekGuidedPreview(x.start,true);toast('Trecho + enquadramento da IA aplicados ✂')}
@@ -584,6 +658,8 @@ $$('.editorTargetPlatform').forEach(input=>input.addEventListener('change',()=>p
 function downloadEditorFrameCover(){const video=$('#guidedVideo');if(!video||!video.videoWidth||!video.videoHeight)return toast('A prévia precisa estar carregada para baixar a capa.');const canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;try{canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);canvas.toBlob(blob=>{if(!blob)return toast('Não consegui gerar a imagem da capa.');const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='corta-pra-mim-capa.jpg';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);toast('Frame baixado como capa ✓')},'image/jpeg',.92)}catch(e){console.error(e);toast('Esta fonte não permite capturar o frame. Use um arquivo enviado.')}}
 $('#downloadFrameCover')?.addEventListener('click',downloadEditorFrameCover);
 $('#guidedVideo')?.addEventListener('timeupdate',updateEditorPreview);
+$('#guidedVideo')?.addEventListener('loadedmetadata',()=>{updateCrop();updateManualTimeline();updateEditorPreview()});
+window.addEventListener('resize',()=>{if($('#inlineEditorBody')&&!$('#inlineEditorBody').hidden)updateCrop()});
 setEditorTab('edit');applyEditorSettings();setFormat('short');checkEditorDraft();
 
 
