@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=10.21.2" />
+  <link rel="stylesheet" href="styles.css?v=10.21.3" />
 </head>
 <body>
 <div class="noise"></div>
@@ -74,7 +74,7 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.21.2 · AJUSTE DE ENQUADRAMENTO</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
+  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.21.3 · PAINEL SEM SOBREPOSIÇÃO</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Envie um vídeo, marque vários trechos e exporte seus cortes. A IA chega na próxima etapa.</p></div></div>
   <div class="studio-grid studio-grid-revised">
     <form id="jobForm" class="panel form-card">
       <div class="studio-step-heading"><span>1</span><div><b>De onde vem o vídeo?</b><small>Escolha uma das opções abaixo.</small></div></div>
@@ -126,7 +126,7 @@
           <div class="editor-workbench-actions"><span class="editor-save-state" id="editorSaveState">Projeto aberto</span><button id="saveEditorProject" class="ghost" type="button">▣ Salvar rascunho</button><button id="restoreEditorProject" class="ghost" type="button" hidden>↻ Restaurar rascunho</button><button id="changeManualSource" class="ghost" type="button">↻ Trocar vídeo</button></div>
         </header>
         <div class="editor-workspace-grid">
-          <main class="editor-main-column">
+          <div class="editor-main-column">
             <section class="editor-preview-card">
               <div class="editor-preview-head"><div><b>Pré-visualização</b><small id="editorPreviewFileName">Vídeo carregado</small></div><span id="formatBadge" class="format-badge">9:16</span></div>
               <div id="editorStage" class="inline-stage">
@@ -154,7 +154,7 @@
               <div class="editor-queue-head"><div><b>Trechos do projeto</b><small id="clipQueueCount">0 trechos adicionados</small></div><div class="editor-inline-actions"><button id="clearClipQueue" class="ghost" type="button">Limpar lista</button><button id="exportClipQueue" class="primary" type="button" disabled>Exportar 0 cortes</button></div></div>
               <div id="clipQueueList" class="clip-queue-list"><div class="clip-queue-empty">Marque início e fim na timeline e clique em “Adicionar trecho”.</div></div>
             </section>
-          </main>
+          </div>
           <aside class="editor-inspector">
             <div class="editor-inspector-head"><div><small>PAINEL DE FERRAMENTAS</small><b>Personalização</b></div><span class="editor-inspector-status">● Pronto</span></div>
             <div class="editor-inspector-tabs" role="tablist" aria-label="Painéis do editor"><button type="button" class="editor-inspector-tab active" data-editor-tab="edit" role="tab" aria-selected="true">Edição</button><button type="button" class="editor-inspector-tab" data-editor-tab="style" role="tab" aria-selected="false">Estilo</button><button type="button" class="editor-inspector-tab" data-editor-tab="publication" role="tab" aria-selected="false">Publicação</button></div>

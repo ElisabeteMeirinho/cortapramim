@@ -272,3 +272,65 @@ body.landing-body{overflow-x:hidden}.landing{margin:0;max-width:none;padding:0 5
 #studio #cropPositionHelp{margin:7px 0 0}
 @media(max-width:1100px){#studio .editor-workspace-grid{grid-template-columns:minmax(0,1fr)!important}#studio .editor-inspector{position:static;max-height:none}}
 @media(max-width:650px){#studio .editor-tool-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}#studio .editor-tool{width:100%;white-space:normal}#studio .editor-timeline{padding:12px}#studio .editor-timeline .manual-timeline-scale{font-size:9px}}
+
+
+/* v10.21.3 — corrige main aninhado, painel fixo e blocos ocultos */
+#studio .editor-inspector{
+  position:static!important;
+  top:auto!important;
+  max-height:none!important;
+  overflow:visible!important;
+  align-self:start;
+  z-index:auto;
+}
+#studio .editor-workspace-grid{
+  display:grid!important;
+  width:100%!important;
+  max-width:none!important;
+  grid-template-columns:minmax(0,1.7fr) minmax(320px,.9fr)!important;
+  align-items:start;
+  gap:20px;
+}
+#studio .editor-main-column{
+  display:flex!important;
+  width:100%!important;
+  min-width:0!important;
+  max-width:none!important;
+  margin:0!important;
+  padding:0!important;
+  float:none!important;
+}
+#studio .editor-inspector,
+#studio .editor-preview-card,
+#studio .editor-queue,
+#studio .editor-timeline,
+#studio .editor-trim-controls{
+  min-width:0!important;
+  box-sizing:border-box;
+}
+#studio .editor-timeline .manual-timeline-scale{
+  display:grid!important;
+  grid-template-columns:auto minmax(0,1fr) auto;
+  align-items:center;
+  gap:10px;
+}
+#studio .editor-timeline .manual-timeline-scale span:nth-child(2){
+  min-width:0;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  text-align:center;
+}
+#studio .guided-loading[hidden],
+#studio .inline-guided .guided-loading.inline-loading[hidden],
+#studio #sourceUploadFallback[hidden],
+#studio #inlineLoading[hidden]{
+  display:none!important;
+}
+@media(max-width:1100px){
+  #studio .editor-workspace-grid{grid-template-columns:minmax(0,1fr)!important}
+  #studio .editor-inspector{position:static!important}
+}
+@media(max-width:650px){
+  #studio .editor-timeline .manual-timeline-scale{grid-template-columns:auto minmax(0,1fr) auto}
+  #studio .editor-timeline .manual-timeline-scale span:nth-child(2){display:none}
+}
