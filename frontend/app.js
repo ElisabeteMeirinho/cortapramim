@@ -719,18 +719,18 @@ async function generateEditorCaptions(){
  if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start){toast('Selecione primeiro o início e o fim do corte.');return}
  const btn=$('#generateAutoCaptions'),status=$('#editorCaptionStatus');
  if(btn){btn.disabled=true;btn.textContent='⏳ Transcrevendo com OpenAI…'}
- if(status){status.textContent='Enviando somente o trecho selecionado para transcrição…';status.classList.remove('is-error','is-success')}
+ if(status){status.textContent='Enviando somente o trecho selecionado para transcrição…';status.classList.remove('is-error','is-success');status.dataset.state='loading'}
  try{
   const result=await api('/api/editor/transcribe',{method:'POST',body:JSON.stringify({video_id:manualSourceId,start_seconds:start,end_seconds:end})});
   editorGeneratedSubtitles=Array.isArray(result.segments)?result.segments:[];
   if(!editorGeneratedSubtitles.length)throw new Error('A OpenAI não retornou segmentos de legenda.');
   if($('#editorSubtitleText'))$('#editorSubtitleText').value='';
   updateEditorPreview();persistEditorProjectDraft(false);syncActiveClipSettings();
-  if(status){status.textContent=`${editorGeneratedSubtitles.length} segmentos criados e sincronizados com a fala. Revise na prévia antes de exportar.`;status.classList.add('is-success')}
+  if(status){status.textContent=`${editorGeneratedSubtitles.length} segmentos criados e sincronizados com a fala. Revise na prévia antes de exportar.`;status.dataset.state='success';status.classList.add('is-success')}
   toast('Legendas automáticas geradas ✓');
  }catch(error){
   console.error('Falha nas legendas automáticas',error);
-  if(status){status.textContent=error.message||'Não consegui gerar as legendas.';status.classList.add('is-error')}
+  if(status){status.textContent=error.message||'Não consegui gerar as legendas.';status.dataset.state='error';status.classList.add('is-error')}
   toast(error.message||'Não consegui gerar as legendas');
  }finally{if(btn){btn.disabled=false;btn.textContent='✨ Gerar legendas automaticamente'}}
 }

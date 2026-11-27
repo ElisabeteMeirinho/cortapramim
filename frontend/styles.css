@@ -368,3 +368,9 @@ body.landing-body{overflow-x:hidden}.landing{margin:0;max-width:none;padding:0 5
 #studio .editor-setting-divider{height:1px;background:#2b392d;margin:13px 0}
 #studio .editor-caption-overlay span{white-space:pre-wrap}
 @media(max-width:650px){#studio .editor-caption-actions{align-items:flex-start;flex-direction:column}}
+
+/* v10.22.1 — estados visíveis de transcrição */
+#studio .editor-caption-status[data-state="loading"]{color:#c5dda9}
+#studio .editor-caption-status[data-state="success"]{color:#a9d58c}
+#studio .editor-caption-status[data-state="error"]{color:#ffaaa0;background:rgba(110,28,20,.16);border:1px solid rgba(216,104,88,.35);border-radius:8px;padding:9px 10px}
+#studio #generateAutoCaptions:disabled{opacity:.72;cursor:wait}

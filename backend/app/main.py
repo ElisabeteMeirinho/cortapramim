@@ -2233,17 +2233,27 @@ def _youtube_auto_subtitles(video_id: str, request: Request | None = None) -> li
     return []
 
 
-def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: float | None = None, model_override: str | None = None) -> list[dict]:
-    """Transcreve somente o trecho já necessário para o corte.
-
-    É fallback de legenda, não mecanismo de descoberta da live inteira. Assim evitamos
-    baixar/transcrever horas de vídeo quando a faixa oficial do YouTube não existe.
-    """
+def _openai_transcribe_interval(
+    source: Path,
+    start: float = 0.0,
+    duration: float | None = None,
+    model_override: str | None = None,
+    strict: bool = False,
+) -> list[dict]:
+    """Transcreve um intervalo. strict=True expõe falhas ao endpoint interativo do editor."""
     api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key or not source.exists():
+    if not api_key:
+        if strict:
+            raise HTTPException(503, "OPENAI_API_KEY não está configurada no Render.")
+        return []
+    if not source.exists():
+        if strict:
+            raise HTTPException(404, "O arquivo de vídeo não está disponível para transcrição.")
         return []
 
-    stamp = hashlib.sha1(f"{source}:{start}:{duration}:{source.stat().st_mtime_ns}".encode()).hexdigest()[:14]
+    stamp = hashlib.sha1(
+        f"{source}:{start}:{duration}:{source.stat().st_mtime_ns}".encode()
+    ).hexdigest()[:14]
     audio_path = SOURCE_DIR / f"transcribe-{stamp}.mp3"
     cmd = ["ffmpeg", "-y"]
     if start > 0:
@@ -2256,13 +2266,25 @@ def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: floa
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=240)
         if proc.returncode != 0 or not audio_path.exists() or audio_path.stat().st_size < 1000:
-            print(f"[transcribe] ffmpeg falhou: {proc.stderr[-700:]}")
+            detail = (proc.stderr or proc.stdout or "FFmpeg não gerou o áudio.")[-900:]
+            print(f"[transcribe] FFmpeg falhou: {detail}")
+            if strict:
+                raise HTTPException(500, "Não consegui extrair o áudio do trecho com FFmpeg: " + detail)
             return []
 
         model = (model_override or os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")).strip() or "whisper-1"
+        if audio_path.stat().st_size > 25 * 1024 * 1024:
+            if strict:
+                raise HTTPException(413, "O áudio preparado excede o limite de 25 MB da API OpenAI.")
+            return []
+
         with audio_path.open("rb") as fh:
             files = {"file": (audio_path.name, fh, "audio/mpeg")}
-            data = {"model": model, "response_format": "verbose_json"}
+            data = {
+                "model": model,
+                "response_format": "verbose_json",
+                "timestamp_granularities[]": "segment",
+            }
             language = os.getenv("TRANSCRIBE_LANGUAGE", "").strip()
             if language:
                 data["language"] = language
@@ -2274,8 +2296,19 @@ def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: floa
                 timeout=300,
             )
         if not r.ok:
-            print(f"[transcribe] OpenAI HTTP {r.status_code}: {r.text[:700]}")
+            try:
+                error_payload = r.json().get("error", {})
+                detail = str(error_payload.get("message") or r.text[:700])
+            except Exception:
+                detail = r.text[:700]
+            print(f"[transcribe] OpenAI HTTP {r.status_code}: {detail}")
+            if strict:
+                raise HTTPException(
+                    502,
+                    f"A API da OpenAI recusou a transcrição (HTTP {r.status_code}): {detail[:600]}"
+                )
             return []
+
         payload = r.json()
         segments = payload.get("segments") or []
         out = []
@@ -2287,11 +2320,25 @@ def _openai_transcribe_interval(source: Path, start: float = 0.0, duration: floa
             text = re.sub(r"\s+", " ", str(seg.get("text") or "")).strip()
             if text and b > a:
                 out.append({"start": a, "end": b, "text": text[:220]})
+        if not out and strict:
+            transcript_text = str(payload.get("text") or "").strip()
+            if transcript_text:
+                raise HTTPException(502, "A OpenAI devolveu texto, mas não os timestamps dos segmentos.")
+            raise HTTPException(422, "A OpenAI não identificou fala audível nesse trecho. Escolha um intervalo com voz e tente novamente.")
         if out:
             print(f"[transcribe] Trecho transcrito pela OpenAI: {len(out)} segmentos.")
         return out
+    except HTTPException:
+        raise
+    except requests.Timeout:
+        if strict:
+            raise HTTPException(504, "A API da OpenAI demorou demais para responder à transcrição.")
+        print("[transcribe] Timeout na API da OpenAI.")
+        return []
     except Exception as exc:
         print(f"[transcribe] Falha: {exc}")
+        if strict:
+            raise HTTPException(502, f"Falha ao gerar legendas: {str(exc)[:500]}")
         return []
     finally:
         try:
@@ -2741,7 +2788,7 @@ def transcribe_editor_clip(body: EditorTranscribeCreate, request: Request):
                 segments = []
         else:
             segments = _openai_transcribe_interval(
-                source, transcribe_start, duration, model_override="whisper-1"
+                source, transcribe_start, duration, model_override="whisper-1", strict=True
             )
             if segments:
                 try:
@@ -2752,7 +2799,7 @@ def transcribe_editor_clip(body: EditorTranscribeCreate, request: Request):
         if not segments:
             raise HTTPException(
                 422,
-                "Não encontrei fala nesse trecho ou a transcrição falhou. Confira o áudio e tente novamente.",
+                "A OpenAI não identificou fala audível nesse trecho. Escolha um intervalo com voz e tente novamente.",
             )
 
         cleaned = []
