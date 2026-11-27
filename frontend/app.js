@@ -6,7 +6,36 @@ const PLATFORM_LOGOS={
   tiktok:`<svg class="choice-platform-logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#000"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#25F4EE" transform="translate(-.5,.3)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#FE2C55" transform="translate(.5,-.2)"/><path d="M14.3 5.2c.55 2.35 1.88 3.75 4.2 3.9v2.55c-1.55.04-2.9-.45-4.16-1.36v5.15c0 3.2-2.1 5.25-5.03 5.25-3.16 0-5.17-2.47-4.63-5.37.4-2.2 2.2-3.72 4.56-3.87.35-.02.7.02 1.1.08v2.68c-.4-.12-.78-.16-1.15-.1-1.02.15-1.72.9-1.75 1.87-.03 1.04.72 1.86 1.77 1.94 1.27.1 2.12-.78 2.12-2.2V5.2h2.97Z" fill="#fff"/></svg>`
 };
 let videos=[]; let currentFilter='all'; let currentUser=null; let youtubeConnected=false; let youtubeCaptionsReconnect=false; let socialStatus={instagram:{connected:false},tiktok:{connected:false}}; let jobsById={};
-const $=s=>document.querySelector(s); const $$=s=>document.querySelectorAll(s);
+const $=s=>document.querySelector(s); const $=s=>document.querySelectorAll(s);
+/* Navegação resiliente dos painéis do editor */
+document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-editor-tab]');
+  if(!button)return;
+  const tab=button.dataset.editorTab;
+  if(!['edit','style','publication'].includes(tab))return;
+  event.preventDefault();
+  event.stopPropagation();
+  const panelIds={edit:'editorPanelEdit',style:'editorPanelStyle',publication:'editorPanelPublication'};
+  Object.entries(panelIds).forEach(([key,id])=>{
+    const panel=document.getElementById(id);
+    if(panel)panel.hidden=key!==tab;
+  });
+  document.querySelectorAll('.editor-inspector-tab[data-editor-tab]').forEach(item=>{
+    const active=item.dataset.editorTab===tab;
+    item.classList.toggle('active',active);
+    item.setAttribute('aria-selected',String(active));
+  });
+  const toolbarButtons=Array.from(document.querySelectorAll('.editor-tool[data-editor-tab]'));
+  const fallback=toolbarButtons.find(item=>item.dataset.editorTab===tab&&!item.dataset.focusEditor);
+  const selectedToolbar=button.classList.contains('editor-tool')?button:fallback;
+  toolbarButtons.forEach(item=>item.classList.toggle('active',item===selectedToolbar));
+  const focusId=button.dataset.focusEditor;
+  if(focusId==='captions'||focusId==='audio'){
+    const target=document.getElementById(focusId==='captions'?'editorCaptionsGroup':'editorAudioGroup');
+    if(target)target.scrollIntoView({behavior:'smooth',block:'center'});
+  }
+},true);
+
 const titles={admin:'Administração',dashboard:'O que vamos cortar hoje?',videos:'Seus vídeos e conteúdos.',studio:'Editor de vídeos',approvals:'Só falta o seu OK.',schedule:'Publicar também pode ser automático.',settings:'Ensine seu estilo à IA.'};
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2800)}
 function greeting(){const h=new Date().getHours();return h<12?'Bom dia':h<18?'Boa tarde':'Boa noite'}
