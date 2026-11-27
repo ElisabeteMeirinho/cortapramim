@@ -39,7 +39,7 @@ document.addEventListener('click',event=>{
 const titles={admin:'Administração',dashboard:'O que vamos cortar hoje?',videos:'Seus vídeos e conteúdos.',studio:'Editor de vídeos',approvals:'Só falta o seu OK.',schedule:'Publicar também pode ser automático.',settings:'Ensine seu estilo à IA.'};
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2800)}
 function greeting(){const h=new Date().getHours();return h<12?'Bom dia':h<18?'Boa tarde':'Boa noite'}
-function showView(view){$$('.view').forEach(x=>x.classList.remove('active'));$(`#${view}`)?.classList.add('active');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===view));let title=titles[view]||'Corta Pra Mim';if(view==='dashboard'&&currentUser){const first=String(currentUser.name||currentUser.email||'').trim().split(/\s+/)[0];if(first)title=`${greeting()}, ${first}! 👋`}$('#pageTitle').textContent=title;window.scrollTo(0,0);syncProcessingSurface(view);if(view==='schedule')loadPublications()}
+function showView(view){$$('.view').forEach(x=>x.classList.remove('active'));$(`#${view}`)?.classList.add('active');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===view));let title=titles[view]||'Corta Pra Mim';if(view==='dashboard'&&currentUser){const first=String(currentUser.name||currentUser.email||'').trim().split(/\s+/)[0];if(first)title=`${greeting()}, ${first}! 👋`}$('#pageTitle').textContent=title;window.scrollTo(0,0);syncProcessingSurface(view);if(view==='schedule')loadPublications();if(view==='approvals')loadJobs()}
 $$('[data-view]').forEach(el=>el.addEventListener('click',()=>showView(el.dataset.view)));
 async function api(path,opts={}){const r=await fetch(API+path,{credentials:'include',headers:{'Content-Type':'application/json',...(opts.headers||{})},...opts});if(!r.ok){const raw=await r.text();let data=null;try{data=JSON.parse(raw)}catch{}const detail=data?.detail;const payload=(detail&&typeof detail==='object')?detail:null;const message=payload?.message||(typeof detail==='string'?detail:raw)||'Erro na API';const err=new Error(message);err.status=r.status;if(r.status===402&&payload?.code){setTimeout(()=>showUpgradeModal(payload),0);}err.code=payload?.code||null;err.detail=payload||detail;throw err}return r.json()}
 function connect(){location.href=API+'/auth/youtube'}
@@ -386,14 +386,26 @@ async function saveShortEdit(id){
   catch(e){console.error(e);toast(e?.message||'Não consegui atualizar o Short')}finally{btn.disabled=false;btn.textContent='↻ Renderizar alterações'}
 }
 async function loadJobs(){
+  const list=$('#jobList');
+  if(!list)return;
+  list.innerHTML='<div class="empty panel">Carregando fila de aprovações…</div>';
   try{
     const jobs=await api('/api/jobs');
+    if(!Array.isArray(jobs))throw new Error('A API retornou um formato inesperado para a fila.');
     jobsById=Object.fromEntries(jobs.map(j=>[String(j.id),j]));
     const pendingJobs=jobs.filter(j=>String(j.status)==='Pronto para aprovação');
-    $('#approvalBadge').textContent=pendingJobs.length;$('#waitingMetric').textContent=pendingJobs.length;
-    $('#jobList').innerHTML=pendingJobs.length?pendingJobs.map(approvalCard).join(''):'<div class="empty panel">Nenhum corte aguardando aprovação.</div>';
+    $('#approvalBadge').textContent=pendingJobs.length;
+    $('#waitingMetric').textContent=pendingJobs.length;
+    list.innerHTML=pendingJobs.length?pendingJobs.map(approvalCard).join(''):'<div class="empty panel">Nenhum corte aguardando aprovação.</div>';
     $$('.approval-card').forEach(card=>{const id=card.dataset.approvalJob;initApprovalCalendar(id)});
-  }catch(e){console.error(e);$('#jobList').innerHTML='<div class="empty panel">Não consegui carregar a fila. Confira o backend.</div>'}
+  }catch(e){
+    console.error('Falha ao carregar fila de aprovações:',e);
+    $('#approvalBadge').textContent='!';
+    list.innerHTML='<div class="empty panel approval-load-error"><b>Não consegui carregar a fila.</b><p id="approvalLoadDetail"></p><button id="retryApprovalLoad" type="button" class="ghost">↻ Tentar novamente</button></div>';
+    const detail=$('#approvalLoadDetail');
+    if(detail)detail.textContent=e.status?('HTTP '+e.status+' · '+e.message):(e.message||'Falha de conexão com o backend.');
+    $('#retryApprovalLoad')?.addEventListener('click',loadJobs,{once:true});
+  }
 }
 function fmtTime(sec){sec=Math.max(0,Math.floor(Number(sec)||0));const m=Math.floor(sec/60),s=sec%60;return `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`}
 function approvalPayload(id,scheduled=false){
