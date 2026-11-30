@@ -209,6 +209,7 @@ class GuidedJobCreate(BaseModel):
     start_seconds: float = Field(ge=0)
     end_seconds: float = Field(gt=0)
     crop_x: float = Field(ge=0, le=1, default=0.5)
+    crop_zoom: float = Field(ge=1, le=2.5, default=1.0)
     approval_mode: str = "manual"
     format: str = "short"
     creator_box: dict | None = None
@@ -248,6 +249,7 @@ class JobEditCreate(BaseModel):
     subtitle_lines: list[str] = Field(default_factory=list)
     layout_mode: str = "auto"
     crop_x: float | None = Field(default=None, ge=0, le=1)
+    crop_zoom: float | None = Field(default=None, ge=1, le=2.5)
     caption_preset: str = "clean"
     safe_zone: str = "all"
 
@@ -2561,7 +2563,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
 def _make_clip(
     source: Path, job_id: int, start: float, seconds: float,
-    crop_x: float | None = None, output_format: str = "short",
+    crop_x: float | None = None, output_format: str = "short", crop_zoom: float = 1.0,
     subtitles: list[dict] | None = None, focus_sequence: list[dict] | None = None,
     creator_crop_x: float | None = None, creator_box: dict | None = None,
     layout_mode: str = "auto", caption_preset: str = "clean", safe_zone: str = "all",
@@ -2572,6 +2574,7 @@ def _make_clip(
     output = CLIP_DIR / f"clip-{job_id}.mp4"
     ass_path = _write_ass_subtitles(job_id, subtitles, start, seconds, caption_preset, safe_zone, overlay_text, overlay_position)
     action_x = max(0.08, min(0.92, float(crop_x if crop_x is not None else 0.5)))
+    crop_zoom = max(1.0, min(2.5, float(crop_zoom or 1.0)))
     brightness = max(-0.15, min(0.15, float(brightness)))
     contrast = max(0.7, min(1.3, float(contrast)))
     saturation = max(0.0, min(2.0, float(saturation)))
@@ -2581,9 +2584,9 @@ def _make_clip(
     if output_format == "horizontal":
         base = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
     elif output_format == "square":
-        base = f"scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080:(iw-1080)*{action_x:.4f}:(ih-1080)/2"
+        base = f"scale={1080*crop_zoom:.0f}:{1080*crop_zoom:.0f}:force_original_aspect_ratio=increase,crop=1080:1080:(iw-1080)*{action_x:.4f}:(ih-1080)/2"
     elif output_format == "portrait":
-        base = f"scale=1080:1350:force_original_aspect_ratio=increase,crop=1080:1350:(iw-1080)*{action_x:.4f}:(ih-1350)/2"
+        base = f"scale={1080*crop_zoom:.0f}:{1350*crop_zoom:.0f}:force_original_aspect_ratio=increase,crop=1080:1350:(iw-1080)*{action_x:.4f}:(ih-1350)/2"
     else:
         gameplay_segments = []
         creator_segments = []
@@ -2609,7 +2612,7 @@ def _make_clip(
         expr = f"{action_x:.4f}"
         for a, b, pos in reversed(gameplay_segments):
             expr = f"if(between(t\\,{a:.3f}\\,{b:.3f})\\,{pos:.4f}\\,{expr})"
-        base = f"scale=-2:1920,crop=1080:1920:(iw-1080)*({expr}):0"
+        base = f"scale=-2:{1920*crop_zoom:.0f},crop=1080:1920:(iw-1080)*({expr}):(ih-1920)/2"
 
     force_pip = layout_mode == "gameplay_creator"
     show_pip = output_format == "short" and (force_pip or bool(creator_segments))
@@ -2895,7 +2898,7 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
             abs_subs = [{"start": start, "end": end, "text": body.subtitle_text.strip()}]
         _make_clip(
             source, job_id, start, end-start, body.crop_x if body.format != "horizontal" else None,
-            body.format, subtitles=abs_subs, focus_sequence=body.focus_sequence,
+            body.format, crop_zoom=body.crop_zoom, subtitles=abs_subs, focus_sequence=body.focus_sequence,
             creator_box=body.creator_box, layout_mode=body.layout_mode,
             overlay_text=body.overlay_text, overlay_position=body.overlay_position,
             brightness=body.brightness, contrast=body.contrast, saturation=body.saturation,
@@ -2916,7 +2919,7 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
             rel_subs=_relative_subtitles(abs_subs,start)
             _make_clip(
                 section_source, job_id, 0.0, end-start, body.crop_x if body.format != "horizontal" else None,
-                body.format, subtitles=rel_subs, focus_sequence=body.focus_sequence,
+                body.format, crop_zoom=body.crop_zoom, subtitles=rel_subs, focus_sequence=body.focus_sequence,
                 creator_box=body.creator_box, layout_mode=body.layout_mode,
                 overlay_text=body.overlay_text, overlay_position=body.overlay_position,
                 brightness=body.brightness, contrast=body.contrast, saturation=body.saturation,
@@ -2940,6 +2943,7 @@ def create_guided_job(body: GuidedJobCreate, request: Request):
         "preview_url": f"/media/clips/clip-{job_id}.mp4",
         "settings": body.model_dump(), "source_mode": effective_source_mode,
         "crop_x": body.crop_x if body.format == "short" else None,
+        "crop_zoom": body.crop_zoom if body.format != "horizontal" else 1.0,
         "creator_box": body.creator_box if body.format == "short" else None,
         "focus_sequence": body.focus_sequence if body.format == "short" else [],
         "layout_mode": body.layout_mode if body.format == "short" else "auto",
@@ -3738,6 +3742,7 @@ def edit_job(job_id: int, body: JobEditCreate, request: Request):
         subs=[]
     job["subtitles"]=subs; job["subtitles_burned"]=bool(subs)
     if body.crop_x is not None: job["crop_x"]=body.crop_x
+    if body.crop_zoom is not None: job["crop_zoom"]=body.crop_zoom
     if body.layout_mode in {"auto","gameplay","gameplay_creator"}: job["layout_mode"]=body.layout_mode
     if body.caption_preset in {"clean","creator","gaming","impact"}: job["caption_preset"]=body.caption_preset
     if body.safe_zone in {"all","youtube","instagram","tiktok"}: job["safe_zone"]=body.safe_zone
@@ -3755,7 +3760,7 @@ def edit_job(job_id: int, body: JobEditCreate, request: Request):
             render_start = 0.0
             render_subs = _relative_subtitles(subs,start)
         focus=[] if job.get("layout_mode")=="gameplay" else job.get("focus_sequence",[])
-        _make_clip(section,job_id,render_start,duration,crop_x=job.get("crop_x",0.5),output_format="short",subtitles=render_subs,focus_sequence=focus,creator_crop_x=job.get("creator_crop_x"),creator_box=job.get("creator_box"),layout_mode=job.get("layout_mode","auto"),caption_preset=job.get("caption_preset","clean"),safe_zone=job.get("safe_zone","all"))
+        _make_clip(section,job_id,render_start,duration,crop_x=job.get("crop_x",0.5),output_format="short",crop_zoom=job.get("crop_zoom",1.0),subtitles=render_subs,focus_sequence=focus,creator_crop_x=job.get("creator_crop_x"),creator_box=job.get("creator_box"),layout_mode=job.get("layout_mode","auto"),caption_preset=job.get("caption_preset","clean"),safe_zone=job.get("safe_zone","all"))
     finally:
         if cleanup_section:
             try: section.unlink()
