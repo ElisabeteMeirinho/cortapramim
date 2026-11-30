@@ -13,3 +13,7 @@ backend/data
 *.zip
 Thumbs.db
 .DS_Store
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.worker.lock
+backend/tests

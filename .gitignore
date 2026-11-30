@@ -31,3 +31,8 @@ backend/.venv/
 backend/media/
 backend/data/
 *.mp4
+
+# Estado local do backend
+*.sqlite3
+*.sqlite3-*
+*.worker.lock
