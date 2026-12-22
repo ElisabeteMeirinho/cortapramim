@@ -166,13 +166,23 @@ async function loadSocialStatus(){
 async function loadChannel(){try{const c=await api('/api/channel');if($('#channelName'))$('#channelName').textContent=c.title;if($('#channelState'))$('#channelState').innerHTML=`<div class="yt-circle">▶</div><p><b>${c.subscriberCount}</b> inscritos · ${c.videoCount} vídeos<br>${c.viewCount} visualizações</p><button class="ghost" onclick="showView('videos')">Abrir biblioteca</button>`;if($('#dashboardYoutubeAccount'))$('#dashboardYoutubeAccount').textContent=`${c.title} · ${c.subscriberCount} inscritos`;if($('#dashboardYoutubeBtn')){$('#dashboardYoutubeBtn').textContent='✓ Conectado';$('#dashboardYoutubeBtn').onclick=null}}catch(e){console.error(e)}}
 async function loadVideos() {
   try {
-    videos = await api('/api/videos');
+    const uploads = await api('/api/videos');
+    let lives = [];
+    let liveWarning = false;
+    try { lives = await api('/api/lives'); } catch (error) {
+      console.warn('Não consegui consultar as lives:', error?.status);
+      liveWarning = true;
+    }
+    const unique = new Map(uploads.map(video => [video.id, video]));
+    for (const live of lives) unique.set(live.id, {...unique.get(live.id), ...live});
+    videos = [...unique.values()].sort((a,b)=>String(b.publishedAt||'').localeCompare(String(a.publishedAt||'')));
+    if (liveWarning) toast('Vídeos carregados. Não consegui consultar as lives; tente Atualizar.');
     const select = $('#sourceVideo');
     const previous = select.selectedOptions[0];
     const options = videos.map(video => new Option(video.title, video.id));
-    if (previous?.value && !videos.some(video => video.id === previous.value)) options.push(previous);
-    select.replaceChildren(new Option('Selecione um vídeo sincronizado', ''), ...options);
-    if (previous?.value) select.value = previous.value;
+  
+    select.replaceChildren(new Option('Selecione um vídeo ou live', ''), ...options);
+    if (previous?.value && videos.some(video => video.id === previous.value)) select.value = previous.value;
     renderVideos();
   } catch (error) {
     $('#videoGrid').innerHTML = '<div class="empty panel">Não consegui carregar os vídeos. Confira a conexão com o YouTube.</div>';
@@ -185,44 +195,11 @@ window.useVideo = id => {
   const video = videos.find(item => item.id === id);
   if (!video) return;
   selectYoutubeVideo(id, video.title);
-  $('#publicYoutubeUrl').value = '';
-  setPublicLinkState('', '');
   $('#sourceVideo').closest('details').open = true;
   showView('studio');
   setCutMode('guided');
 };
 $('#quantity')?.addEventListener('input',e=>$('#qtyValue').textContent=`${e.target.value} cortes`);
-function youtubeIdFromUrl(value) {
-  const text = String(value || '').trim();
-  if (/^[A-Za-z0-9_-]{11}$/.test(text)) return text;
-  try {
-    const url = new URL(text);
-    if (!['https:', 'http:'].includes(url.protocol)) return '';
-    const parts = url.pathname.split('/').filter(Boolean);
-    let id = '';
-    if (url.hostname === 'youtu.be' && parts.length === 1) id = parts[0];
-    if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(url.hostname)) {
-      if (url.pathname === '/watch') id = url.searchParams.get('v') || '';
-      else if (parts.length === 2 && ['shorts', 'live', 'embed'].includes(parts[0])) id = parts[1];
-    }
-    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
-  } catch { return ''; }
-}
-function setPublicLinkState(kind,message){const box=$('#publicLinkStatus');if(!box)return;if(!message){box.hidden=true;box.textContent='';box.className='create-status';return}box.hidden=false;box.textContent=message;box.className=`create-status${kind?` ${kind}`:''}`}
-function applyPublicYoutubeLink(showToast = true) {
-  const id = youtubeIdFromUrl($('#publicYoutubeUrl')?.value);
-  if (!id) {
-    setPublicLinkState('error', 'Cole um link válido do YouTube.');
-    return '';
-  }
-  selectYoutubeVideo(id, `YouTube · ${id}`);
-  setPublicLinkState('ok', 'Link selecionado. Envie o arquivo original para renderizar os cortes.');
-  if (showToast) {
-    document.querySelector('.youtube-fallback')?.removeAttribute('hidden');
-    if (cutMode === 'guided') prepareInlineEditor();
-  }
-  return id;
-}
 function selectYoutubeVideo(id, title) {
   setStudioSource('youtube');
   const select = $('#sourceVideo');
@@ -232,7 +209,6 @@ function selectYoutubeVideo(id, title) {
   $('#autoUploadStatus').hidden = true;
   select.value = id;
 }
-$('#usePublicLinkBtn')?.addEventListener('click',()=>applyPublicYoutubeLink(true));
 let studioSource='file';
 function setStudioSource(kind){
   if (studioSource !== kind) {
@@ -275,8 +251,6 @@ $('#clearStudioFile')?.addEventListener('click',()=>{const input=$('#standaloneF
 $('#standaloneFile')?.addEventListener('change',()=>{refreshStudioFile();if($('#standaloneFile')?.files?.[0])toast('Arquivo selecionado. Pronto para criar cortes!');});
 refreshStudioFile();
 
-$('#publicYoutubeUrl')?.addEventListener('change',()=>{if($('#publicYoutubeUrl').value.trim())applyPublicYoutubeLink(false)});
-$('#sourceVideo')?.addEventListener('change',()=>{if($('#sourceVideo').value&&!$('#sourceVideo').selectedOptions[0]?.dataset.publicLink){if($('#publicYoutubeUrl'))$('#publicYoutubeUrl').value='';setPublicLinkState('','')}});
 
 
 let processingTimer=null,processingStarted=0,processingNotify=false,processingRunning=false,processingState='idle';
@@ -390,12 +364,9 @@ $('#jobForm')?.addEventListener('submit',async e=>{
     $('#openGuidedEditor')?.click();
     return;
   }
-  const publicUrl=studioSource==='file'?'':String($('#publicYoutubeUrl')?.value||'').trim();
-  const publicId=publicUrl?applyPublicYoutubeLink(false):'';
-  if(publicUrl&&!publicId){toast('Confira o link público do YouTube');return}
-  if(studioSource!=='file'&&!youtubeConnected&&!publicId){toast('Conecte o YouTube ou cole um link público');return}
-  const payload={video_id:publicId||$('#sourceVideo').value,video_url:publicUrl||null,format:$('#autoFormat')?.value||'short',min_seconds:+$('#minSec').value,max_seconds:+$('#maxSec').value,quantity:+$('#quantity').value,focus:$('#focus').value,keywords:$('#keywords').value.split(',').map(x=>x.trim()).filter(Boolean),approval_mode:$('#approval').value,create_subtitles:!!$('#autoCutCaptions')?.checked,cover_type:document.querySelector('input[name="coverType"]:checked')?.value||'none',source_mode:'youtube_auto'};
-  if(studioSource!=='file'&&!payload.video_id){toast('Escolha um vídeo ou cole um link público do YouTube');return}
+  if(studioSource!=='file'&&!youtubeConnected){toast('Conecte o seu canal do YouTube');return}
+  const payload={video_id:studioSource==='file'?'':$('#sourceVideo').value,format:$('#autoFormat')?.value||'short',min_seconds:+$('#minSec').value,max_seconds:+$('#maxSec').value,quantity:+$('#quantity').value,focus:$('#focus').value,keywords:$('#keywords').value.split(',').map(x=>x.trim()).filter(Boolean),approval_mode:$('#approval').value,create_subtitles:!!$('#autoCutCaptions')?.checked,cover_type:document.querySelector('input[name="coverType"]:checked')?.value||'none',source_mode:'youtube_auto'};
+  if(studioSource!=='file'&&!payload.video_id){toast('Escolha um vídeo ou live do seu canal');return}
   if(payload.min_seconds>payload.max_seconds){toast('A duração mínima não pode ser maior que a máxima');return}
   const btn=$('#createCutsBtn');
   if(btn){btn.disabled=true;btn.textContent='🤖 IA analisando o vídeo…'}
@@ -803,7 +774,7 @@ function applyGuidedSource(src) {
   }
   $('#cropX').value=50;syncGuided();updateCrop();updateManualTimeline();hideSourceUpload();if($('#editorPreviewFileName'))$('#editorPreviewFileName').textContent=src.title||src.filename||manualSourceName||'Vídeo carregado';const localPreviewButton=$('#loadLocalPreview');if(localPreviewButton)localPreviewButton.hidden=src.source_mode!=='youtube_link';const aiPreviewMoments=$('#aiPreviewMoments');if(aiPreviewMoments)aiPreviewMoments.hidden=true;const guidedSuggestions=$('#guidedSuggestions');if(guidedSuggestions)guidedSuggestions.innerHTML='';const generateSuggested=$('#generateSuggested');if(generateSuggested)generateSuggested.hidden=true;
   const loading=$('#inlineLoading');if(loading){loading.hidden=true;loading.classList.remove('busy','error')}
-  const badge=$('#sourceOriginBadge');if(badge){badge.hidden=false;badge.textContent=src.source_mode==='upload'?'Fonte: arquivo enviado':'Fonte: player do YouTube · sem baixar o vídeo inteiro'}
+  const badge=$('#sourceOriginBadge');if(badge){badge.hidden=false;badge.textContent=src.source_mode==='upload'?'Fonte: arquivo enviado':'Fonte: player do seu canal · associe o original para exportar'}
   $('#inlineEditorBody').hidden=false;
 }
 let editorSourceRequestSequence=0;
@@ -892,7 +863,7 @@ function setCutMode(mode) {
   }
 }
 $$('[data-cut-mode]').forEach(button => button.addEventListener('click', () => setCutMode(button.dataset.cutMode)));
-$('#sourceVideo')?.addEventListener('change',async()=>{$('#publicYoutubeUrl').value='';hideSourceUpload();const badge=$('#sourceOriginBadge');if(badge){badge.hidden=true;badge.textContent=''}const autoStatus=$('#autoUploadStatus');if(autoStatus){autoStatus.hidden=true;autoStatus.textContent=''}setCreateState('', '');if(cutMode==='guided')prepareInlineEditor()});
+$('#sourceVideo')?.addEventListener('change',async()=>{hideSourceUpload();const badge=$('#sourceOriginBadge');if(badge){badge.hidden=true;badge.textContent=''}const autoStatus=$('#autoUploadStatus');if(autoStatus){autoStatus.hidden=true;autoStatus.textContent=''}setCreateState('', '');if(cutMode==='guided')prepareInlineEditor()});
 $('#sourceUploadBtn')?.addEventListener('click',()=>$('#sourceUploadFile')?.click());
 $('#sourceUploadFile')?.addEventListener('change',async e=>{const file=e.target.files?.[0];const id=$('#sourceVideo').value;if(!file||!id)return;const btn=$('#sourceUploadBtn');btn.disabled=true;btn.textContent='⏳ Enviando vídeo…';setInlineLoading('Enviando o vídeo para preparar o editor…',{busy:true});try{const data=await uploadSourceFileForVideo(file,id);toast('Vídeo enviado. Editor pronto ✂');useEditorUpload({...data,video_id:id});}catch(err){console.error(err);setInlineLoading(`Não consegui enviar o vídeo: ${String(err.message||'erro').slice(0,180)}`,{error:true});showSourceUpload('Tente novamente com MP4, MOV, M4V, WEBM ou MKV.');}finally{btn.disabled=false;btn.textContent='↑ Enviar vídeo para continuar';}});
 

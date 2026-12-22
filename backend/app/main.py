@@ -54,7 +54,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.24.0"
+APP_VERSION = "10.25.0"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -86,9 +86,9 @@ YOUTUBE_SCOPE = (
 )
 
 MOCK_VIDEOS = [
-    {"id":"v1","title":"LIVE — Construindo nosso setup novo","publishedAt":"2026-08-10T22:15:00Z","duration":"2h 18min","views":"12,8 mil","kind":"live","thumbnail":"https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"},
-    {"id":"v2","title":"Testamos isso e deu muito errado","publishedAt":"2026-08-08T18:20:00Z","duration":"18min","views":"8,4 mil","kind":"video","thumbnail":"https://i.ytimg.com/vi/ScMzIvxBSi4/hqdefault.jpg"},
-    {"id":"v3","title":"5 coisas que eu faria diferente","publishedAt":"2026-08-05T16:00:00Z","duration":"24min","views":"21,1 mil","kind":"video","thumbnail":"https://i.ytimg.com/vi/ysz5S6PUM-U/hqdefault.jpg"},
+    {"id":"mockvideo01","title":"LIVE — Construindo nosso setup novo","publishedAt":"2026-08-10T22:15:00Z","duration":"2h 18min","views":"12,8 mil","kind":"live","thumbnail":"https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"},
+    {"id":"mockvideo02","title":"Testamos isso e deu muito errado","publishedAt":"2026-08-08T18:20:00Z","duration":"18min","views":"8,4 mil","kind":"video","thumbnail":"https://i.ytimg.com/vi/ScMzIvxBSi4/hqdefault.jpg"},
+    {"id":"mockvideo03","title":"5 coisas que eu faria diferente","publishedAt":"2026-08-05T16:00:00Z","duration":"24min","views":"21,1 mil","kind":"video","thumbnail":"https://i.ytimg.com/vi/ysz5S6PUM-U/hqdefault.jpg"},
 ]
 
 MEDIA_DIR = Path(os.getenv("CPM_MEDIA_DIR", Path(__file__).resolve().parent.parent / "media")).resolve()
@@ -524,6 +524,9 @@ def google_callback(request: Request, code: str, state: str):
     if BETA_ALLOWED_EMAILS and (user.get("email") or "").lower() not in BETA_ALLOWED_EMAILS:
         request.session.clear()
         return RedirectResponse(f"{FRONTEND_URL}/home.html?beta_denied=1")
+    previous_email = (request.session.get("user") or {}).get("email")
+    if previous_email and previous_email.lower() != (user.get("email") or "").lower():
+        request.session.clear()
     request.session["user"] = _ensure_user(user)
 
     if flow == "youtube":
@@ -926,6 +929,8 @@ def channel(request: Request):
 
 @app.get("/api/videos")
 def videos(request: Request):
+    if not _owner_id(request):
+        raise HTTPException(401, "Faça login.")
     token = request.session.get("youtube_access_token")
     if MOCK_YOUTUBE and token == "mock-token":
         return MOCK_VIDEOS
@@ -961,17 +966,37 @@ def videos(request: Request):
             "kind": "video",
             "thumbnail": sn.get("thumbnails",{}).get("medium",{}).get("url"),
         })
+    # Archived broadcasts may appear in uploads even when not in the current
+    # liveBroadcasts page. Enrich the same batch using one official lookup.
+    if out:
+        try:
+            detail = requests.get(
+                "https://www.googleapis.com/youtube/v3/videos",
+                params={"part": "snippet,liveStreamingDetails,contentDetails",
+                        "id": ",".join(v["id"] for v in out)},
+                headers=_headers(request), timeout=20,
+            )
+            if detail.ok:
+                by_id = {v.get("id"): v for v in detail.json().get("items", [])}
+                for item in out:
+                    info = by_id.get(item["id"], {})
+                    if info.get("liveStreamingDetails") or info.get("snippet", {}).get("liveBroadcastContent") in {"live", "upcoming"}:
+                        item["kind"] = "live"
+        except requests.RequestException:
+            pass  # The upload playlist is still useful if enrichment fails.
     return out
 
 
 @app.get("/api/lives")
 def lives(request: Request):
+    if not _owner_id(request):
+        raise HTTPException(401, "Faça login.")
     token = request.session.get("youtube_access_token")
     if MOCK_YOUTUBE and token == "mock-token":
         return [v for v in MOCK_VIDEOS if v["kind"] == "live"]
     r = requests.get(
         "https://www.googleapis.com/youtube/v3/liveBroadcasts",
-        params={"part":"id,snippet,status","mine":"true","broadcastStatus":"all","maxResults":25},
+        params={"part":"id,snippet,status","mine":"true","maxResults":50},
         headers=_headers(request),
         timeout=20,
     )
@@ -1074,24 +1099,25 @@ def _youtube_metadata(video_id, request):
     params = {"part": "snippet,contentDetails", "id": video_id}
     endpoint = "https://www.googleapis.com/youtube/v3/videos"
     token = request.session.get("youtube_access_token")
+    if MOCK_YOUTUBE and token == "mock-token":
+        item = next((v for v in MOCK_VIDEOS if v["id"] == video_id), None)
+        if not item:
+            raise HTTPException(404, "Vídeo de demonstração indisponível.")
+        return {"title": item["title"], "duration_seconds": None, "owned_channel": True, "thumbnail": item["thumbnail"]}
     response = None
     if token and token != "mock-token":
         response = requests.get(endpoint, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=15)
         if response.status_code == 401 and (token := _refresh_youtube_token(request)):
             response = requests.get(endpoint, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=15)
-    if (response is None or not response.ok or not response.json().get("items")) and os.getenv("YOUTUBE_DATA_API_KEY"):
-        response = requests.get(endpoint, params={**params, "key": os.environ["YOUTUBE_DATA_API_KEY"]}, timeout=15)
-    items = response.json().get("items", []) if response is not None and response.ok else []
+    if not token:
+        raise HTTPException(401, "Conecte seu canal do YouTube antes de selecionar um vídeo.")
+    if response is None or response.status_code == 401:
+        raise HTTPException(401, "Reconecte seu canal do YouTube.")
+    if not response.ok:
+        raise HTTPException(502, "Não foi possível consultar o vídeo no YouTube. Tente novamente.")
+    items = response.json().get("items", [])
     if not items:
-        try:
-            oembed = requests.get("https://www.youtube.com/oembed", params={
-                "url": _youtube_public_url(video_id), "format": "json",
-            }, timeout=10)
-            oembed.raise_for_status()
-        except requests.RequestException as exc:
-            raise HTTPException(404, "Vídeo indisponível. Confira o link ou conecte o canal proprietário.") from exc
-        return {"title": oembed.json().get("title"), "duration_seconds": None,
-                "thumbnail": oembed.json().get("thumbnail_url"), "owned_channel": False}
+        raise HTTPException(404, "Vídeo indisponível no canal conectado.")
     video = items[0]
     snippet = video.get("snippet", {})
     duration = video.get("contentDetails", {}).get("duration", "")
@@ -1108,6 +1134,8 @@ def _youtube_metadata(video_id, request):
                 channel_id = snippet["channelId"]
     # The video lookup can succeed for public videos from other channels.
     owned = bool(channel_id and snippet.get("channelId") == channel_id)
+    if not owned:
+        raise HTTPException(403, "Selecione apenas vídeos e lives do canal conectado.")
     return {"title": snippet.get("title"), "duration_seconds": seconds, "owned_channel": owned,
             "thumbnail": snippet.get("thumbnails", {}).get("high", {}).get("url")}
 
@@ -1681,13 +1709,18 @@ def _make_clip(
 def use_youtube_source(video_id: str, request: Request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
-    request.session[f"source_mode:{_youtube_video_id(video_id)}"] = "youtube"
+    video_id = _youtube_video_id(video_id)
+    _youtube_metadata(video_id, request)
+    request.session[f"source_mode:{video_id}"] = "youtube"
     return {"ok": True, "video_id": video_id, "source_mode": "youtube"}
 
 
 @app.post("/api/editor/source/{video_id}/upload")
 async def upload_editor_source(video_id: str, request: Request, file: UploadFile = File(...)):
     video_id = _youtube_video_id(video_id)
+    if not _owner_id(request):
+        raise HTTPException(401, "Faça login.")
+    await run_in_threadpool(_youtube_metadata, video_id, request)
     source = await _save_uploaded_source(request, video_id, file)
     request.session.pop(f"source_mode:{video_id}", None)
     return source
@@ -1697,6 +1730,10 @@ async def upload_editor_source(video_id: str, request: Request, file: UploadFile
 def prepare_editor_source(video_id: str, request: Request):
     if not _owner_id(request):
         raise HTTPException(401, "Faça login.")
+    metadata = None
+    if not video_id.startswith("local_"):
+        video_id = _youtube_video_id(video_id)
+        metadata = _youtube_metadata(video_id, request)
     source = None if request.session.get(f"source_mode:{video_id}") == "youtube" else _uploaded_source(request, video_id)
     if source:
         return {"video_id": video_id, "duration_seconds": round(_duration_seconds(source), 2),
@@ -1704,7 +1741,7 @@ def prepare_editor_source(video_id: str, request: Request):
     if video_id.startswith("local_"):
         _require_source(request, video_id)
     video_id = _youtube_video_id(video_id)
-    return {**_youtube_metadata(video_id, request), "video_id": video_id,
+    return {**metadata, "video_id": video_id,
             "source_url": None, "embed_url": f"https://www.youtube.com/embed/{video_id}",
             "source_mode": "youtube_link"}
 
@@ -1787,31 +1824,16 @@ def _youtube_video_id(value: str) -> str:
     text = (value or "").strip()
     if re.fullmatch(r"[A-Za-z0-9_-]{11}", text):
         return text
-    try:
-        url = urlsplit(text)
-        host = url.hostname
-    except ValueError:
-        host = None
-    if host and url.scheme in {"http", "https"}:
-        parts = url.path.strip("/").split("/")
-        candidate = ""
-        if host == "youtu.be" and len(parts) == 1:
-            candidate = parts[0]
-        elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
-            if url.path == "/watch":
-                candidate = parse_qs(url.query).get("v", [""])[0]
-            elif len(parts) == 2 and parts[0] in {"shorts", "live", "embed"}:
-                candidate = parts[1]
-        if re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate):
-            return candidate
-    raise HTTPException(422, "Cole um link válido do YouTube.")
+    raise HTTPException(422, "Links diretos foram descontinuados. Selecione um vídeo do seu canal conectado.")
 
 
 def _youtube_public_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 def _resolve_job_video(body: JobCreate) -> tuple[str, str]:
-    video_id = _youtube_video_id(body.video_url or body.video_id)
+    if body.video_url:
+        raise HTTPException(422, "Links diretos foram descontinuados. Use a biblioteca do seu canal.")
+    video_id = _youtube_video_id(body.video_id)
     return video_id, _youtube_public_url(video_id)
 
 def _seconds(value):
@@ -2166,10 +2188,10 @@ def create_job(body, request):
     meta = {}
     subtitles = []
     caption_warning = None
-    if youtube_url and request.session.get("youtube_access_token"):
+    if youtube_url:
         processing.progress(8, "Consultando o YouTube")
+        meta = _youtube_metadata(video_id, request)
         try:
-            meta = _youtube_metadata(video_id, request)
             # Captions identify editorial moments. Their timestamps are only reused when
             # the uploaded original matches the video's runtime closely.
             official_duration = meta.get("duration_seconds")
@@ -2326,6 +2348,12 @@ def processing_status(task_id: str, request: Request):
 
 @app.post("/api/jobs", status_code=202)
 def queue_automatic(body: JobCreate, request: Request):
+    if body.video_url:
+        raise HTTPException(422, "Links diretos foram descontinuados. Use a biblioteca do seu canal.")
+    if body.quantity > min(20, max(1, int(os.getenv("CPM_MAX_AUTO_CUTS", "5")))):
+        raise HTTPException(422, "Nesta beta, reduza a quantidade de cortes automáticos por solicitação.")
+    if not body.video_id.startswith("local_"):
+        _youtube_video_id(body.video_id)
     return _enqueue(request, "automatic", body.model_dump())
 
 

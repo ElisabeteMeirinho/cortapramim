@@ -290,7 +290,7 @@ class ProcessingTest(unittest.TestCase):
                 return provider_response({}, content=vtt)
             self.fail(f"Chamada inesperada: {url}")
 
-        payload = {"video_url": f"https://youtu.be/{VIDEO_ID}", "min_seconds": 10, "max_seconds": 20, "quantity": 1, "cover_type": "none"}
+        payload = {"video_id": VIDEO_ID, "min_seconds": 10, "max_seconds": 20, "quantity": 1, "cover_type": "none"}
         with patch.object(main.requests, "get", side_effect=api_get), patch.object(
             main, "_text_candidates", return_value=CANDIDATES
         ) as editorial:
@@ -308,14 +308,32 @@ class ProcessingTest(unittest.TestCase):
             editorial.assert_called_once()
 
     def test_source_isolation_and_invalid_link(self):
-        first = self.upload(video_id=VIDEO_ID)
-        second = self.upload(self.vertical, cookie(OTHER), VIDEO_ID)
+        first = self.upload()
+        second = self.upload(self.vertical, cookie(OTHER))
         self.assertNotEqual(first["source_url"], second["source_url"])
         self.assertEqual(self.client.get(first["source_url"], headers=cookie(OTHER)).status_code, 404)
         self.assertEqual(self.client.get(second["source_url"], headers=self.headers).status_code, 404)
         self.assertEqual(self.client.get(first["source_url"], headers=self.headers).status_code, 200)
-        bad = self.start("/api/jobs", {"video_url": f"https://example.com/watch?v={VIDEO_ID}"})
-        self.assertEqual(self.wait(bad)["error"]["status"], 422)
+        for url in (f"https://example.com/watch?v={VIDEO_ID}", f"https://youtu.be/{VIDEO_ID}"):
+            bad = self.client.post("/api/jobs", headers=self.headers, json={"video_url": url})
+            self.assertEqual(bad.status_code, 422)
+        no_channel = self.client.get(f"/api/editor/source/{VIDEO_ID}", headers=self.headers)
+        self.assertEqual(no_channel.status_code, 401)
+        session = cookie(OWNER, youtube_access_token="fixture", channel={"id": "mine"})
+        other_video = {"items": [{"snippet": {"channelId": "other"}, "contentDetails": {"duration": "PT25S"}}]}
+        with patch.object(main.requests, "get", return_value=provider_response(other_video)):
+            self.assertEqual(self.client.get(f"/api/editor/source/{VIDEO_ID}", headers=session).status_code, 403)
+
+    def test_lives_uses_only_mine_filter(self):
+        session = cookie(OWNER, youtube_access_token="fixture")
+        data = {"items": [{"id": VIDEO_ID, "snippet": {"title": "Live de teste"}, "status": {"lifeCycleStatus": "complete"}}]}
+        with patch.object(main.requests, "get", return_value=provider_response(data)) as get:
+            response = self.client.get("/api/lives", headers=session)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()[0]["kind"], "live")
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["mine"], "true")
+        self.assertNotIn("broadcastStatus", params)
 
     def test_ffmpeg_timeout_and_automatic_cleanup(self):
         with patch.object(main.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffmpeg", 1)) as proc:

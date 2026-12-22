@@ -18,20 +18,20 @@ Abra `http://127.0.0.1:8000/index.html`. Em `backend/.env`, defina `FRONTEND_URL
 
 SQLite e uma pasta de mídia local bastam para o editor funcionar com arquivos em um computador. Para a análise automática de MP4/MOV, legendas sob demanda e capas por IA, configure `OPENAI_API_KEY`. As legendas entram no vídeo quando você as solicita no editor manual ou seleciona a opção de legendas na criação automática.
 
-## YouTube
+## YouTube — beta fechada
 
 1. Habilite **YouTube Data API v3** no projeto do cliente OAuth. Conecte o YouTube pelo Dashboard com a conta proprietária do canal.
-2. Selecione um vídeo da biblioteca ou cole um link. O editor carrega os metadados oficiais e usa o player incorporado quando disponível. Para obter duração e metadados públicos sem OAuth, configure `YOUTUBE_DATA_API_KEY` com uma chave restrita à YouTube Data API v3. Sem a chave e sem OAuth, o link público pode ser apresentado via oEmbed, conforme disponibilidade.
+2. Selecione um vídeo ou live da biblioteca do canal conectado. O editor carrega os metadados oficiais e usa o player incorporado quando disponível. URLs públicas foram descontinuadas; o backend valida a propriedade do conteúdo.
 3. Para vídeos do canal conectado, a IA prioriza as legendas retornadas pela API com o escopo `youtube.force-ssl`. Se o botão indicar reconexão, autorize o YouTube novamente.
 4. Associe o **MP4/MOV original correspondente ao link** para gerar os arquivos de corte. Quando a análise já tiver sido feita com as legendas oficiais, o programa pode reaproveitar os intervalos. Use o arquivo original local ou obtenha um vídeo próprio pelo YouTube Studio ou pelo Google Takeout, de acordo com o que o Google disponibilizar na sua conta.
 
 A Data API fornece metadados e, conforme as permissões, legendas. Os binários dos vídeos para edição vêm do upload do original.
 
-## Atualizar o serviço existente para v10.24.0
+## Atualizar o serviço existente para v10.25.0
 
 No serviço `cortapramim.onrender.com`, confirme em **Settings** o repositório, o runtime **Docker**, o plano **Free** e o health check `/api/health`. Registre o SHA atualmente em produção e deixe **Auto-Deploy → Off** antes de publicar a revisão no GitHub. Faça backup dos dados disponíveis no disco local antes da troca.
 
-Preserve as credenciais existentes e use **Environment → Save only** para preparar novas variáveis. Após a aprovação e a publicação do commit, use **Deploys → Manual Deploy → Deploy a specific commit** no serviço atual. Quando o deploy estiver **Live**, confirme `"version":"10.24.0"` em `/api/health` e **v10.24.0** no editor. Teste **Criar cortes** na biblioteca, a troca entre modo manual e IA, e um link do YouTube. [Deploy manual](https://render.com/docs/deploys#manual-deploys) · [Variáveis do Render](https://render.com/docs/configure-environment-variables)
+Preserve as credenciais existentes e use **Environment → Save only** para preparar novas variáveis. Após a aprovação e a publicação do commit, use **Deploys → Manual Deploy → Deploy a specific commit** no serviço atual. Quando o deploy estiver **Live**, confirme `"version":"10.25.0"` em `/api/health` e **v10.25.0** no editor. Teste **Criar cortes** na biblioteca, a troca entre modo manual e IA, e uma live do canal. [Deploy manual](https://render.com/docs/deploys#manual-deploys) · [Variáveis do Render](https://render.com/docs/configure-environment-variables)
 
 ## Persistência com o Render Free
 
@@ -51,11 +51,14 @@ O Web Service continua usando o plano `free` e um processo Uvicorn, com um traba
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Credenciais Google atuais. Se usar `GOOGLE_REDIRECT_URI`, mantenha o endereço cadastrado no Google Cloud. |
 | `OPENAI_API_KEY` | Necessária para transcrever arquivos, gerar legendas sincronizadas e criar capas por IA. Confira o saldo e a disponibilidade de modelos no projeto da chave. |
 | `GEMINI_API_KEY` | Opcional. Alternativa na seleção editorial a partir de uma transcrição ou legenda disponível. |
-| `YOUTUBE_DATA_API_KEY` | Opcional. Metadados de links públicos sem OAuth. |
 
 A aplicação cria as tabelas na inicialização. O Render Free pode suspender o serviço quando está ocioso. A interface consulta o progresso enquanto está aberta e, com banco e mídia externos, o worker recupera tarefas interrompidas quando o serviço voltar. Em **Cloudflare R2 → bucket privado → Settings → Object lifecycle rules**, configure uma regra para o prefixo `cortapramim/`. Um ponto de partida para o beta é expirar objetos após 30 dias e cancelar uploads multipart incompletos após um dia. Com a expiração, o histórico pode continuar no banco e o arquivo deixar de estar disponível para download. A franquia e a elegibilidade do armazenamento e do banco dependem da conta e do uso. Transcrição e geração de imagens podem consumir créditos.
 
 Por padrão o cache local com bucket ativo limpa arquivos sem acesso por seis horas. Sem bucket, os arquivos locais expiram após sete dias sem acesso e podem desaparecer antes disso quando o Render reiniciar. O banco mantém os cortes e o histórico de aprovação. Resultados transitórios da fila são removidos depois de 14 dias e análises reaproveitáveis depois de sete dias.
+
+### Beta fechada
+
+Mantenha `BETA_ALLOWED_EMAILS` com os e-mails Google autorizados e `MASTER_EMAILS` com os administradores atuais. Comece com 3 cortes por análise (máximo 5 por solicitação; `CPM_MAX_AUTO_CUTS`), capa por frame como padrão e publicação somente após aprovação. Cobrança comercial fica fora desta fase; a franquia existente permanece como proteção de consumo. A análise editorial continua textual, inclusive para gameplay; análise visual é uma evolução pendente. Importar o arquivo original ainda exige upload; não há captura automática do binário nem gravação de live em andamento.
 
 ### Variáveis opcionais
 
