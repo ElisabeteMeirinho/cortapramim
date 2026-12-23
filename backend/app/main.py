@@ -54,7 +54,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.25.1"
+APP_VERSION = "10.25.2"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -2186,7 +2186,7 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
         "Se não houver grandes acontecimentos, escolha a melhor janela disponível como sugestão para revisão, "
         "sem afirmar que é viral. Escolha somente IDs de janelas fornecidas, sem sobreposição. "
         f"Objetivo: {body.focus}. Palavras-chave: {', '.join(w[:100] for w in body.keywords)}. "
-        f"Escolha até {body.quantity} janelas. Retorne JSON com highlights, contendo id, score (0-100), "
+        f"Escolha pelo menos uma e até {body.quantity} janelas. Retorne JSON com highlights, contendo id numérico, score (0-100), "
         "title, reason e caption em português. Descreva apenas o que as amostras sustentam."
     )
     content = [{"type": "input_text", "text": prompt}]
@@ -2223,10 +2223,24 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
         raise HTTPException(422, "Não consegui extrair imagens do vídeo para a análise visual.")
     processing.progress(51, "A IA está escolhendo os melhores intervalos das imagens amostradas")
     # Use the existing vision-capable model, independently of the configured text-only provider.
+    # Constrain the provider to valid candidate IDs, using strict structured output.
+    fields = {"id": {"type": "integer", "enum": list(considered)},
+              "score": {"type": "integer"}, "title": {"type": "string"},
+              "reason": {"type": "string"}, "caption": {"type": "string"}}
+    schema = {"type": "object", "properties": {"highlights": {"type": "array", "minItems": 1,
+              "maxItems": min(body.quantity, len(considered)), "items": {
+                  "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}},
+              "required": ["highlights"], "additionalProperties": False}
     data = _openai_post({"model": os.getenv("OPENAI_VISION_MODEL", "gpt-4.1-mini"),
                          "input": [{"role": "user", "content": content}],
-                         "text": {"format": {"type": "json_object"}}, "max_output_tokens": 1800,
-                         "store": False}, timeout=100)
+                         "text": {"format": {"type": "json_schema", "name": "cpm_visual_selection",
+                                             "schema": schema, "strict": True}},
+                         "max_output_tokens": 1800, "store": False}, timeout=100)
+    if data.get("status") == "incomplete":
+        raise HTTPException(502, "A análise visual retornou uma resposta incompleta. Tente novamente.")
+    if any(part.get("type") == "refusal" for message in data.get("output", []) if isinstance(message, dict)
+           for part in message.get("content", []) if isinstance(part, dict)):
+        raise HTTPException(422, "A IA não pôde analisar estas imagens. Use o editor manual.")
     try:
         parsed = _extract_json(_openai_response_text(data))
         items = parsed.get("highlights", []) if isinstance(parsed, dict) else []
@@ -2234,9 +2248,14 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
         items = []
     selected = []
     for item in items if isinstance(items, list) else []:
-        if not isinstance(item, dict) or type(item.get("id")) != int or item["id"] not in considered:
+        if not isinstance(item, dict):
             continue
-        window = considered[item["id"]]
+        chosen = item.get("id")
+        if isinstance(chosen, str) and re.fullmatch(r"[1-6]", chosen):
+            chosen = int(chosen)
+        if type(chosen) != int or chosen not in considered:
+            continue
+        window = considered[chosen]
         # Score is a model opinion, not a performance prediction.
         try:
             score = max(0, min(100, int(item.get("score", 0))))
@@ -2254,6 +2273,7 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
         if len(result) >= body.quantity:
             break
     if not result:
+        log.warning("Resposta visual sem ID válido: janelas=%s itens=%s status=%s", len(considered), len(items) if isinstance(items, list) else 0, data.get("status"))
         raise HTTPException(422, "A IA não selecionou uma janela visual válida. Tente outro intervalo ou corte manual.")
     return result
 
@@ -2320,7 +2340,7 @@ def create_job(body, request):
     if not source and not subtitles:
         _require_source(request, video_id)
 
-    signature = [body.min_seconds, body.max_seconds, body.quantity, body.format, body.focus, body.keywords, "editorial-v2"]
+    signature = [body.min_seconds, body.max_seconds, body.quantity, body.format, body.focus, body.keywords, "editorial-v3"]
     with _db() as con:
         cached = con.execute("SELECT data FROM analyses WHERE owner=? AND video_id=? AND updated>?",
                              (_owner_id(request), video_id, time.time()-7*86400)).fetchone()
