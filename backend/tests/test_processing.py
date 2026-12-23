@@ -260,6 +260,47 @@ class ProcessingTest(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], "https://api.openai.com/v1/images/generations")
         self.assertEqual(self.client.get(job["cover_url"], headers=self.headers).status_code, 200)
 
+    def test_visual_fallback_real_frames_and_render(self):
+        source = self.upload()
+        output = {"output_text": json.dumps({"highlights": [
+            {"id": 999, "score": 100, "title": "Inválido"},
+            {"id": 1, "score": 85, "title": "Momento visual", "reason": "Mudança visual"},
+            {"id": 1, "score": 80, "title": "Duplicado"}]})}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture"}), patch.object(
+            main, "_openai_transcribe_interval", return_value=[]
+        ), patch.object(main, "_openai_post", return_value=output) as post:
+            task = self.start("/api/jobs", {"video_id": source["video_id"], "quantity": 1,
+                "min_seconds": 15, "max_seconds": 20, "cover_type": "none"})
+            result = self.wait(task)
+        self.assertEqual(result["status"], "done", result)
+        job = result["result"]["created"][0]
+        self.assertEqual(job["analysis_method"], "visual_samples")
+        self.assertEqual(job["title"], "Momento visual")
+        self.assertTrue(15 <= job["end_seconds"]-job["start_seconds"] <= 20)
+        images = [part for part in post.call_args.args[0]["input"][0]["content"] if part["type"] == "input_image"]
+        self.assertTrue(1 <= len(images) <= 18)
+        self.assertTrue(base64.b64decode(images[0]["image_url"].split(",")[1]).startswith(b"\xff\xd8"))
+        self.assertEqual(self.client.get(job["preview_url"], headers=self.headers).status_code, 200)
+
+    def test_visual_window_bounds_and_gameplay_mode(self):
+        body = main.JobCreate(quantity=3, min_seconds=15, max_seconds=55, focus="Gameplay: jogadas")
+        windows = main._visual_windows(body, 3600)
+        self.assertLessEqual(len(windows), 6)
+        self.assertTrue(all(0 <= w["start"] < w["end"] <= 3600 and 15 <= w["end"]-w["start"] <= 55 for w in windows))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture"}), patch.object(
+            main, "_visual_highlights", return_value=[{"start": 0, "end": 15}]
+        ) as visual, patch.object(main, "_text_candidates") as text:
+            self.assertEqual(main._editorial_highlights(body, CAPTIONS, 25, self.landscape), [{"start": 0, "end": 15}])
+            visual.assert_called_once()
+            text.assert_not_called()
+
+    def test_text_boundaries_keep_valid_duration_after_snap(self):
+        body = main.JobCreate(quantity=1, min_seconds=15, max_seconds=25)
+        candidate = {"start": 0, "end": 15, "title": "Trecho", "score": 80}
+        with patch.object(main, "_text_candidates", return_value=[candidate]):
+            selected = main._editorial_highlights(body, CAPTIONS, 25)
+        self.assertEqual((selected[0]["start"], selected[0]["end"]), (0, 15))
+
     def test_automatic_subtitles_only_on_request(self):
         source = self.upload()
         with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture"}), patch.object(
