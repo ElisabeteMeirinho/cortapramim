@@ -264,7 +264,7 @@ class ProcessingTest(unittest.TestCase):
         source = self.upload()
         output = {"output_text": json.dumps({"highlights": [
             {"id": 999, "score": 100, "title": "Inválido"},
-            {"id": 1, "score": 85, "title": "Momento visual", "reason": "Mudança visual"},
+            {"id": "1", "score": 85, "title": "Momento visual", "reason": "Mudança visual"},
             {"id": 1, "score": 80, "title": "Duplicado"}]})}
         with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture"}), patch.object(
             main, "_openai_transcribe_interval", return_value=[]
@@ -277,6 +277,9 @@ class ProcessingTest(unittest.TestCase):
         self.assertEqual(job["analysis_method"], "visual_samples")
         self.assertEqual(job["title"], "Momento visual")
         self.assertTrue(15 <= job["end_seconds"]-job["start_seconds"] <= 20)
+        fmt = post.call_args.args[0]["text"]["format"]
+        self.assertTrue(fmt["strict"])
+        self.assertIn(1, fmt["schema"]["properties"]["highlights"]["items"]["properties"]["id"]["enum"])
         images = [part for part in post.call_args.args[0]["input"][0]["content"] if part["type"] == "input_image"]
         self.assertTrue(1 <= len(images) <= 18)
         self.assertTrue(base64.b64decode(images[0]["image_url"].split(",")[1]).startswith(b"\xff\xd8"))
