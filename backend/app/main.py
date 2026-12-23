@@ -54,7 +54,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.25.0"
+APP_VERSION = "10.25.1"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -1856,7 +1856,7 @@ def _extract_json(text: str):
     except Exception:
         start, end = text.find("{"), text.rfind("}")
         if start >= 0 and end > start: return json.loads(text[start:end+1])
-        raise HTTPException(502, "O Gemini respondeu em um formato inesperado.")
+        raise HTTPException(502, "A IA respondeu em um formato inesperado.")
 
 
 def _openai_response_text(data: dict) -> str:
@@ -2136,7 +2136,16 @@ def _attach_cover(job, clip, kind):
         job["cover_warning"] = "A capa solicitada falhou. O corte está disponível para revisão."
 
 
+def _has_audio(source):
+    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+                             "stream=index", "-of", "csv=p=0", str(source)],
+                            capture_output=True, text=True, timeout=15, check=True)
+    return bool(result.stdout.strip())
+
+
 def _transcript_for_upload(source, duration):
+    if not _has_audio(source):
+        return []
     if not os.getenv("OPENAI_API_KEY"):
         raise HTTPException(503, "Configure OPENAI_API_KEY para transcrever o áudio do arquivo enviado.")
     if duration > int(os.getenv("CPM_MAX_AI_MINUTES", "240")) * 60:
@@ -2150,31 +2159,139 @@ def _transcript_for_upload(source, duration):
     return transcript
 
 
-def _editorial_highlights(body, subtitles, duration):
-    if not subtitles:
-        raise HTTPException(422, "A análise precisa de fala audível ou legendas oficiais disponíveis.")
-    starts = sorted({item["start"] for item in subtitles if 0 <= item["start"] < duration})
-    ends = sorted({item["end"] for item in subtitles if 0 < item["end"] <= duration})
-    if not starts or not ends:
-        raise HTTPException(422, "A transcrição não cobre a duração do vídeo.")
-    candidates = _text_candidates(body, subtitles)
+def _visual_windows(body, duration, lower=0.0):
+    """Bounded, valid candidate windows. No model can invent an out-of-range timestamp."""
+    span = duration - lower
+    if span < body.min_seconds:
+        return []
+    length = min(span, body.max_seconds, max(body.min_seconds, min(35, (body.min_seconds + body.max_seconds) / 2, span/body.quantity)))
+    # At most six windows (18 images) per analysis, even for very long streams.
+    count = min(6, max(1, math.ceil((span-length) / max(1, length/2)) + 1))
+    return [{"id": i+1, "start": lower + (span-length)*i/max(1, count-1),
+             "end": min(duration, lower + (span-length)*i/max(1, count-1)+length)}
+            for i in range(count)]
+
+
+def _visual_highlights(body, source, subtitles, duration, lower=0.0):
+    windows = _visual_windows(body, duration, lower)
+    if not windows:
+        raise HTTPException(422, "O vídeo é mais curto que a duração mínima do corte. Reduza a duração mínima.")
+    if not os.getenv("OPENAI_API_KEY"):
+        raise HTTPException(503, "Configure OPENAI_API_KEY para analisar imagens do vídeo.")
+    processing.progress(46, "Analisando imagens do vídeo para encontrar momentos interessantes")
+    prompt = (
+        "Você é editor de vídeos do Corta Pra Mim. Avalie as janelas candidatas pelas imagens amostradas "
+        "em ordem temporal e pelas falas disponíveis. Não é o vídeo completo: não invente ações, falas ou resultados. "
+        "Priorize mudanças visuais, jogadas, momentos de humor, surpresa ou cenas representativas. "
+        "Se não houver grandes acontecimentos, escolha a melhor janela disponível como sugestão para revisão, "
+        "sem afirmar que é viral. Escolha somente IDs de janelas fornecidas, sem sobreposição. "
+        f"Objetivo: {body.focus}. Palavras-chave: {', '.join(w[:100] for w in body.keywords)}. "
+        f"Escolha até {body.quantity} janelas. Retorne JSON com highlights, contendo id, score (0-100), "
+        "title, reason e caption em português. Descreva apenas o que as amostras sustentam."
+    )
+    content = [{"type": "input_text", "text": prompt}]
+    considered = {}
+    with tempfile.TemporaryDirectory(prefix="cpm-frames-") as temp:
+        frame = Path(temp) / "sample.jpg"
+        for window in windows:
+            a, b = window["start"], window["end"]
+            samples = []
+            for fraction in (0.12, 0.5, 0.88):
+                timestamp = a+(b-a)*fraction
+                frame.unlink(missing_ok=True)
+                try:
+                    _run_ffmpeg(["ffmpeg", "-y", "-ss", f"{timestamp:.3f}", "-i", str(source),
+                                 "-an", "-vf", "scale=512:512:force_original_aspect_ratio=decrease",
+                                 "-frames:v", "1", "-q:v", "5", str(frame)], timeout=10)
+                    data = frame.read_bytes()
+                    if data.startswith(b"\xff\xd8") and len(data) <= 500_000:
+                        samples.extend([
+                            {"type": "input_text", "text": f"Imagem em {timestamp:.2f}s"},
+                            {"type": "input_image", "image_url": "data:image/jpeg;base64,"+base64.b64encode(data).decode("ascii"),
+                             "detail": "low"},
+                        ])
+                except (HTTPException, OSError):
+                    log.warning("Não foi possível extrair uma imagem para análise editorial")
+            if not samples:
+                continue
+            considered[window["id"]] = window
+            words = " ".join(str(item.get("text", "")) for item in subtitles
+                             if item["start"] < b and item["end"] > a)[:1500]
+            content.append({"type": "input_text", "text": f"Janela {window['id']}: {a:.2f}–{b:.2f}s. Falas: {words or 'indisponíveis'}"})
+            content.extend(samples)
+    if not considered:
+        raise HTTPException(422, "Não consegui extrair imagens do vídeo para a análise visual.")
+    processing.progress(51, "A IA está escolhendo os melhores intervalos das imagens amostradas")
+    # Use the existing vision-capable model, independently of the configured text-only provider.
+    data = _openai_post({"model": os.getenv("OPENAI_VISION_MODEL", "gpt-4.1-mini"),
+                         "input": [{"role": "user", "content": content}],
+                         "text": {"format": {"type": "json_object"}}, "max_output_tokens": 1800,
+                         "store": False}, timeout=100)
+    try:
+        parsed = _extract_json(_openai_response_text(data))
+        items = parsed.get("highlights", []) if isinstance(parsed, dict) else []
+    except (ValueError, HTTPException):
+        items = []
     selected = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or type(item.get("id")) != int or item["id"] not in considered:
+            continue
+        window = considered[item["id"]]
+        # Score is a model opinion, not a performance prediction.
+        try:
+            score = max(0, min(100, int(item.get("score", 0))))
+        except (ValueError, TypeError, OverflowError):
+            score = 0
+        selected.append({"start": window["start"], "end": window["end"], "score": score,
+                         "title": str(item.get("title") or "Sugestão visual")[:100],
+                         "reason": ("Análise visual por amostragem: " + str(item.get("reason") or "sugestão para revisar"))[:500],
+                         "caption": str(item.get("caption") or "")[:1000], "analysis_method": "visual_samples"})
+    result = []
+    for item in sorted(selected, key=lambda h: h["score"], reverse=True):
+        if any(item["start"] < other["end"] and item["end"] > other["start"] for other in result):
+            continue
+        result.append(item)
+        if len(result) >= body.quantity:
+            break
+    if not result:
+        raise HTTPException(422, "A IA não selecionou uma janela visual válida. Tente outro intervalo ou corte manual.")
+    return result
+
+
+def _editorial_highlights(body, subtitles, duration, source=None, lower=0.0):
+    if body.min_seconds > duration-lower:
+        raise HTTPException(422, "O intervalo é mais curto que a duração mínima do corte. Reduza a duração mínima.")
+    if source and "gameplay" in body.focus.lower() and os.getenv("OPENAI_API_KEY"):
+        return _visual_highlights(body, source, subtitles, duration, lower)
+    starts = sorted({item["start"] for item in subtitles if lower <= item["start"] < duration})
+    ends = sorted({item["end"] for item in subtitles if lower < item["end"] <= duration})
+    selected = []
+    candidates = _text_candidates(body, subtitles) if starts and ends else []
     for item in candidates:
         a, b = item["start"], item["end"]
-        if not math.isfinite(a) or not math.isfinite(b) or not 0 <= a < b <= duration + 1:
+        if not math.isfinite(a) or not math.isfinite(b) or not lower <= a < b <= duration + 1:
             continue
         start = min(starts, key=lambda value: abs(value-a))
         end = min(ends, key=lambda value: abs(value-b))
-        if abs(start-a) > 3 or abs(end-b) > 3 or not body.min_seconds <= end-start <= body.max_seconds:
+        # Prefer phrase boundaries. If snapping alone invalidates the duration,
+        # retain the model's nearby, valid boundaries rather than rejecting it.
+        if abs(start-a) > 3 or abs(end-b) > 3:
             continue
+        if not body.min_seconds <= end-start <= body.max_seconds:
+            start, end = a, min(b, duration)
+            if not body.min_seconds <= end-start <= body.max_seconds:
+                continue
         if any(start < other["end"] and end > other["start"] for other in selected):
             continue
-        selected.append({**item, "start": start, "end": end})
+        selected.append({**item, "start": start, "end": end, "analysis_method": "transcript"})
         if len(selected) == body.quantity:
             break
-    if not selected:
-        raise HTTPException(422, "Nenhum trecho completo atendeu às durações selecionadas. Tente outro intervalo.")
-    return selected
+    if selected:
+        return selected
+    if source:
+        log.info("Nenhum candidato textual válido; iniciando análise visual por amostragem")
+        return _visual_highlights(body, source, subtitles, duration, lower)
+    raise HTTPException(409, detail={"code": "SOURCE_UPLOAD_REQUIRED", "message": "Nenhum trecho válido nas legendas. Envie o arquivo original para análise visual."})
 
 
 def create_job(body, request):
@@ -2203,7 +2320,7 @@ def create_job(body, request):
     if not source and not subtitles:
         _require_source(request, video_id)
 
-    signature = [body.min_seconds, body.max_seconds, body.quantity, body.format, body.focus, body.keywords]
+    signature = [body.min_seconds, body.max_seconds, body.quantity, body.format, body.focus, body.keywords, "editorial-v2"]
     with _db() as con:
         cached = con.execute("SELECT data FROM analyses WHERE owner=? AND video_id=? AND updated>?",
                              (_owner_id(request), video_id, time.time()-7*86400)).fetchone()
@@ -2221,7 +2338,7 @@ def create_job(body, request):
         if duration > int(os.getenv("CPM_MAX_AI_MINUTES", "240")) * 60:
             raise HTTPException(422, "Vídeo longo demais para análise automática. Divida o original em partes menores.")
         processing.progress(43, "Selecionando trechos com começo, contexto e conclusão")
-        highlights = _editorial_highlights(body, subtitles, duration)
+        highlights = _editorial_highlights(body, subtitles, duration, source)
         with _db() as con:
             con.execute("""INSERT INTO analyses(owner,video_id,data,updated) VALUES(?,?,?,?)
                            ON CONFLICT(owner,video_id) DO UPDATE SET data=excluded.data,updated=excluded.updated""",
@@ -2242,7 +2359,15 @@ def create_job(body, request):
             if body.create_subtitles:
                 clip_subtitles = _subtitles_for_interval(subtitles, start, end)
                 if not clip_subtitles:
-                    timed = _openai_transcribe_interval(source, start, end-start, strict=True)
+                    try:
+                        timed = _openai_transcribe_interval(source, start, end-start, strict=True) if _has_audio(source) else []
+                    except HTTPException as exc:
+                        if highlight.get("analysis_method") != "visual_samples":
+                            raise
+                        # The visual suggestion must remain usable even if speech is absent
+                        # or the optional subtitle service fails.
+                        log.warning("Legenda opcional indisponível no corte visual: HTTP %s", exc.status_code)
+                        timed = []
                     clip_subtitles = _absolute_clip_subtitles(timed, start, end-start)
             clip = _make_clip(source, job_id, start, end-start, output_format=body.format, subtitles=clip_subtitles)
             elapsed = round(end-start)
@@ -2251,10 +2376,13 @@ def create_job(body, request):
                    "duration": f"{elapsed//60}min {elapsed%60:02d}s" if elapsed >= 60 else f"{elapsed}s",
                    "start_seconds": start, "end_seconds": end, "score": highlight["score"],
                    "ai_reason": highlight["reason"], "caption": highlight["caption"], "status": "Pronto para aprovação",
+                   "analysis_method": highlight.get("analysis_method", "transcript"),
                    "preview_url": f"/media/clips/clip-{job_id}.mp4", "settings": body.model_dump(),
                    "format": body.format, "source_mode": "upload", "source_file": source.name,
                    "layout_mode": "auto", "crop_x": 0.5, "subtitles": clip_subtitles,
                    "subtitles_burned": bool(clip_subtitles), "publication": None}
+            if body.create_subtitles and not clip_subtitles:
+                job["subtitle_warning"] = "Não foi possível gerar legendas neste corte. Revise o vídeo original."
             _attach_cover(job, clip, cover_type)
             jobs.append(job)
     except Exception:
