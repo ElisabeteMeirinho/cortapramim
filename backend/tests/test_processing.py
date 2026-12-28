@@ -288,7 +288,8 @@ class ProcessingTest(unittest.TestCase):
     def test_visual_window_bounds_and_gameplay_mode(self):
         body = main.JobCreate(quantity=3, min_seconds=15, max_seconds=55, focus="Gameplay: jogadas")
         windows = main._visual_windows(body, 3600)
-        self.assertLessEqual(len(windows), 6)
+        self.assertEqual(len(windows), 12)
+        self.assertTrue(all(a["end"] <= b["start"] for a, b in zip(windows, windows[1:])))
         self.assertTrue(all(0 <= w["start"] < w["end"] <= 3600 and 15 <= w["end"]-w["start"] <= 55 for w in windows))
         with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture"}), patch.object(
             main, "_visual_highlights", return_value=[{"start": 0, "end": 15}]
@@ -296,6 +297,67 @@ class ProcessingTest(unittest.TestCase):
             self.assertEqual(main._editorial_highlights(body, CAPTIONS, 25, self.landscape), [{"start": 0, "end": 15}])
             visual.assert_called_once()
             text.assert_not_called()
+
+    def test_gameplay_reaction_candidates_and_live_budget(self):
+        body = main.JobCreate(quantity=3, min_seconds=25, max_seconds=55, focus="Gameplay", keywords=["chefão"])
+        duration = 2 * 3600 + 54 * 60
+        cues = [{"start": 1540, "end": 1545, "text": "Nossa! Matei o chefão!"},
+                {"start": duration-75, "end": duration-70, "text": "Wow! We won!"}]
+        windows = main._visual_windows(body, duration, subtitles=cues)
+        self.assertEqual(len(windows), 12)
+        self.assertTrue(all(25 <= w["end"]-w["start"] <= 55 for w in windows))
+        self.assertTrue(all(a["end"] <= b["start"] for a,b in zip(windows, windows[1:])))
+        for cue in cues:
+            self.assertTrue(any(w["start"] <= cue["start"] and w["end"] >= cue["end"] for w in windows))
+        self.assertTrue(all(0 <= w["start"] < w["end"] <= duration for w in windows))
+        bounded = main._visual_windows(body, 25, subtitles=[])
+        self.assertEqual(bounded, [{"id": 1, "start": 0.0, "end": 25}])
+
+    def test_gameplay_layout_webcam_and_retry_transcript(self):
+        source = self.upload()
+        box = {"present": True, "x": .70, "y": .05, "w": .25, "h": .35}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture"}), patch.object(
+            main, "_openai_transcribe_interval", return_value=CAPTIONS
+        ) as transcribe, patch.object(main, "_openai_post", return_value={
+            "output_text": json.dumps({"highlights": [{"id": 1, "score": 90, "title":"Jogada",
+                "reason": "Momento", "caption":"Reação", "creator_box": box}]})}) as post:
+            payload = {"video_id":source["video_id"], "focus":"Gameplay", "quantity":1,
+                       "min_seconds":15, "max_seconds":20, "cover_type":"none", "create_subtitles":True}
+            first = self.wait(self.start("/api/jobs", payload))
+            self.assertEqual(first["status"],"done",first)
+            job = first["result"]["created"][0]
+            self.assertEqual(job["layout_mode"],"fit_creator")
+            self.assertEqual(job["creator_box"], {k:box[k] for k in ("x","y","w","h")})
+            self.assertTrue(job["subtitles_burned"])
+            streams = probe(main.CLIP_DIR / f"clip-{job['id']}.mp4")["streams"]
+            self.assertEqual((streams[0]["width"], streams[0]["height"]), (720,1280))
+            self.assertEqual(streams[1]["codec_type"], "audio")
+            task = self.start("/api/jobs", {**payload,"short_layout":"fit"})
+            second = self.wait(task)
+            self.assertEqual(second["status"],"done",second)
+            self.assertEqual(second["result"]["created"][0]["layout_mode"],"fit")
+            self.assertEqual(transcribe.call_count, 1)
+            self.assertEqual(post.call_count, 1)
+        for invalid in (None, {"present":False}, {"present":True,"x":.9,"y":0,"w":.2,"h":.2},
+                        {"present":True,"x":float("nan"),"y":0,"w":.2,"h":.2}):
+            self.assertIsNone(main.valid_creator_box(invalid))
+
+    def test_private_default_and_no_implicit_public_schedule(self):
+        source=self.upload()
+        job=self.wait(self.start("/api/jobs/guided", {"video_id":source["video_id"],"start_seconds":0,
+            "end_seconds":1,"format":"horizontal"}))["result"]["created"][0]
+        session=cookie(OWNER, youtube_access_token="fixture")
+        self.client.post(f"/api/jobs/{job['id']}/approve",headers=session)
+        route=f"/api/publications/{job['id']}/multi-publish"
+        publish=f"/api/publications/{job['id']}/publish"
+        with patch.object(main,"_youtube_upload",return_value={"id":"yt-fixture"}) as yt, patch.object(main,"_instagram_publish") as ig:
+            self.assertEqual(self.client.post(route,json={"title":"Teste","platforms":["instagram"]},headers=session).status_code,422)
+            self.assertEqual(self.client.post(route,json={"title":"Teste","publish_at":"2099-01-01T12:00:00Z"},headers=session).status_code,422)
+            self.assertEqual(self.client.post(publish,json={"title":"Teste","publish_at":"2099-01-01T12:00:00Z"},headers=session).status_code,422)
+            yt.assert_not_called(); ig.assert_not_called()
+            response=self.client.post(publish,json={"title":"Teste privado"},headers=session)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(yt.call_args.args[2]["status"]["privacyStatus"],"private")
 
     def test_text_boundaries_keep_valid_duration_after_snap(self):
         body = main.JobCreate(quantity=1, min_seconds=15, max_seconds=25)
@@ -399,7 +461,7 @@ class ProcessingTest(unittest.TestCase):
         job = self.wait(task)["result"]["created"][0]
         route = f"/api/publications/{job['id']}/multi-publish"
         session = cookie(OWNER, youtube_access_token="fixture")
-        post = {"platforms": ["youtube", "instagram", "tiktok"], "title": "Teste de revisão"}
+        post = {"platforms": ["youtube", "instagram", "tiktok"], "title": "Teste de revisão", "privacy_status": "public"}
         self.assertEqual(self.client.post(route, json=post, headers=session).status_code, 409)
         self.assertEqual(self.client.post(f"/api/jobs/{job['id']}/approve", headers=session).status_code, 200)
         with patch.object(main, "_youtube_upload", return_value={"id": "yt-fixture"}), patch.object(

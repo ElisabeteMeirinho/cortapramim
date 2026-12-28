@@ -234,7 +234,7 @@ function setStudioSource(kind){
   $('#youtubeSourcePanel').hidden=kind!=='youtube';
   document.querySelector('.youtube-fallback')?.toggleAttribute('hidden',kind!=='youtube');
   $('#createCutsBtn').disabled=processingRunning;
-  if(kind==='file')setCreateState('','Selecione MP4/MOV. O arquivo será enviado ao iniciar a criação dos cortes.');
+  if(kind==='file')setCreateState('','Selecione MP4/MOV/WebM. O arquivo será enviado ao iniciar a criação dos cortes.');
   else setCreateState('','');
 }
 $('#sourceFileChoice')?.addEventListener('click',()=>setStudioSource('file'));
@@ -242,7 +242,7 @@ $('#sourceYoutubeChoice')?.addEventListener('click',()=>{setStudioSource('youtub
 function refreshStudioFile(){
   const file=$('#standaloneFile')?.files?.[0];
   $('#studioFileName').textContent=file?.name||'Clique para escolher um vídeo';
-  $('#studioFileSize').textContent=file?`${(file.size/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})} MB`:'MP4 ou MOV';
+  $('#studioFileSize').textContent=file?`${(file.size/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})} MB`:'MP4, MOV ou WebM';
   $('#clearStudioFile').hidden=!file;
   $('#studioFileField')?.classList.toggle('has-file',!!file);
 }
@@ -341,6 +341,7 @@ function setCreateState(kind,message){
 }
 function applyAutoFormatPreset(){
   const format=$('#autoFormat')?.value||'short';
+  const layout=$('#autoLayoutField');if(layout){layout.hidden=format!=='short';layout.style.display=format==='short'?'':'none';}
   const min=$('#minSec'),max=$('#maxSec'),help=$('#autoFormatHelp'),title=$('#autoPresetTitle');
   if(format==='horizontal'){
     if(min){min.min=60;min.max=1200;min.value=300}
@@ -365,7 +366,7 @@ $('#jobForm')?.addEventListener('submit',async e=>{
     return;
   }
   if(studioSource!=='file'&&!youtubeConnected){toast('Conecte o seu canal do YouTube');return}
-  const payload={video_id:studioSource==='file'?'':$('#sourceVideo').value,format:$('#autoFormat')?.value||'short',min_seconds:+$('#minSec').value,max_seconds:+$('#maxSec').value,quantity:+$('#quantity').value,focus:$('#focus').value,keywords:$('#keywords').value.split(',').map(x=>x.trim()).filter(Boolean),approval_mode:$('#approval').value,create_subtitles:!!$('#autoCutCaptions')?.checked,cover_type:document.querySelector('input[name="coverType"]:checked')?.value||'none',source_mode:'youtube_auto'};
+  const payload={video_id:studioSource==='file'?'':$('#sourceVideo').value,format:$('#autoFormat')?.value||'short',min_seconds:+$('#minSec').value,max_seconds:+$('#maxSec').value,quantity:+$('#quantity').value,focus:$('#focus').value,keywords:$('#keywords').value.split(',').map(x=>x.trim()).filter(Boolean),approval_mode:$('#approval').value,create_subtitles:!!$('#autoCutCaptions')?.checked,cover_type:document.querySelector('input[name="coverType"]:checked')?.value||'none',source_mode:'youtube_auto',short_layout:$('#autoLayout')?.value||'auto'};
   if(studioSource!=='file'&&!payload.video_id){toast('Escolha um vídeo ou live do seu canal');return}
   if(payload.min_seconds>payload.max_seconds){toast('A duração mínima não pode ser maior que a máxima');return}
   const btn=$('#createCutsBtn');
@@ -377,7 +378,7 @@ $('#jobForm')?.addEventListener('submit',async e=>{
   try{
     if(studioSource==='file'){
       const file=$('#standaloneFile')?.files?.[0];
-      if(!file)throw new Error('Escolha um arquivo MP4 ou MOV antes de continuar.');
+      if(!file)throw new Error('Escolha um arquivo MP4, MOV ou WebM antes de continuar.');
       const form=new FormData();form.append('file',file);
       const response=await fetch(API+'/api/sources/upload',{method:'POST',credentials:'include',body:form});
       const data=await response.json().catch(()=>({}));
@@ -450,7 +451,7 @@ function approvalCard(job){
       <div class="approval-publish-fields">
         <label>Título no YouTube<input class="approval-title" maxlength="100" value="${escapeHtml(approvalDefaultTitle(job))}"></label>
         <label>Descrição<textarea class="approval-description" maxlength="5000" rows="3">${escapeHtml(approvalDefaultDescription(job))}</textarea></label>
-        <div class="approval-meta-row"><label>Privacidade<select class="approval-privacy"><option value="public">Público</option><option value="unlisted">Não listado</option><option value="private">Privado</option></select></label><label class="kids-check"><input class="approval-kids" type="checkbox"> Conteúdo para crianças</label></div>
+        <div class="approval-meta-row"><label>Privacidade<select class="approval-privacy"><option value="private" selected>Privado (recomendado para teste)</option><option value="unlisted">Não listado</option><option value="public">Público</option></select></label><label class="kids-check"><input class="approval-kids" type="checkbox"> Conteúdo para crianças</label></div>
       </div>
       <div class="approval-actions">
         <button class="primary approve-publish-main" type="button" onclick="openPublishDrawer(${job.id},false)">✓ Aprovar/Publicar</button>
@@ -483,7 +484,7 @@ function approvalCard(job){
       ${isShort?`<div class="short-editor" hidden style="margin-top:14px;padding:14px;border:1px solid rgba(170,220,110,.22);border-radius:12px;background:rgba(5,10,5,.35)">
         <b>Editar corte</b><p class="ai-reason">Revise as legendas por trecho, confira a prévia e ajuste o enquadramento. O vídeo só será renderizado novamente quando você confirmar.</p>
         <div class="caption-editor-head"><span>Legendas</span><small>Edite o texto sem alterar os tempos</small></div><div class="caption-segments"></div>
-        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px"><label>Layout<select class="short-layout"><option value="auto">Auto: gameplay + reação</option><option value="gameplay">Somente gameplay</option><option value="gameplay_creator">Gameplay + youtuber fixo</option></select></label><label>Foco do gameplay<input class="short-crop" type="range" min="0" max="100" value="50"></label><label>Estilo da legenda<select class="caption-preset"><option value="clean">Clean</option><option value="creator">Creator</option><option value="gaming">Gaming</option><option value="impact">Impacto</option></select></label><label>Safe zone<select class="safe-zone"><option value="all">YouTube + Reels + TikTok</option><option value="youtube">YouTube Shorts</option><option value="instagram">Instagram Reels</option><option value="tiktok">TikTok</option></select></label></div>
+        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px"><label>Layout<select class="short-layout"><option value="fit">Quadro inteiro (sem cortar bordas)</option><option value="fit_creator" ${job.creator_box?"":"disabled"}>Quadro inteiro + webcam ampliada</option><option value="auto">Auto: recorte e reação</option><option value="gameplay">Recorte vertical (ajustar foco)</option><option value="gameplay_creator">Gameplay + youtuber fixo</option></select></label><label>Foco do gameplay<input class="short-crop" type="range" min="0" max="100" value="50"></label><label>Estilo da legenda<select class="caption-preset"><option value="clean">Clean</option><option value="creator">Creator</option><option value="gaming">Gaming</option><option value="impact">Impacto</option></select></label><label>Safe zone<select class="safe-zone"><option value="all">YouTube + Reels + TikTok</option><option value="youtube">YouTube Shorts</option><option value="instagram">Instagram Reels</option><option value="tiktok">TikTok</option></select></label></div>
         <div style="display:flex;gap:8px;margin-top:10px"><button class="primary" type="button" onclick="saveShortEdit(${job.id})">↻ Renderizar alterações</button><button class="ghost" type="button" onclick="toggleShortEditor(${job.id})">Cancelar</button></div>
       </div>`:''}
       <div class="approval-status" hidden></div>
@@ -531,6 +532,7 @@ function approvalPayload(id,scheduled=false){
   const card=document.querySelector(`[data-approval-job="${id}"]`);if(!card)return null;
   const title=card.querySelector('.approval-title').value.trim();if(!title){toast('Digite um título para o YouTube');return null}
   let publishAt=null;
+  if(scheduled&&card.querySelector('.approval-privacy').value!=='public'){toast('Agendar torna o vídeo público na data escolhida. Selecione Público para confirmar.');return null}
   if(scheduled){const date=card.querySelector('.approval-date').value,time=card.querySelector('.approval-time').value;if(!date||!time){toast('Escolha a data e a hora');return null}const d=new Date(`${date}T${time}:00`);if(Number.isNaN(d.getTime())||d<=new Date()){toast('Escolha uma data e hora futuras');return null}publishAt=d.toISOString()}
   return {title,description:card.querySelector('.approval-description').value,privacy_status:card.querySelector('.approval-privacy').value,publish_at:publishAt,made_for_kids:card.querySelector('.approval-kids').checked};
 }
@@ -547,7 +549,7 @@ window.pickApprovalDate=(id,date)=>{const card=document.querySelector(`[data-app
 function renderApprovalCalendar(id){const card=document.querySelector(`[data-approval-job="${id}"]`);const cal=card?.querySelector('.approval-calendar');if(!cal)return;const year=+cal.dataset.year,month=+cal.dataset.month;const names=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];cal.querySelector('.calendar-month').textContent=`${names[month]} ${year}`;const first=new Date(year,month,1).getDay(),days=new Date(year,month+1,0).getDate(),today=new Date();today.setHours(0,0,0,0);const selected=card.querySelector('.approval-date').value;let html='';for(let i=0;i<first;i++)html+='<span class="calendar-empty"></span>';for(let day=1;day<=days;day++){const d=new Date(year,month,day);const value=ymd(d),disabled=d<today,sel=value===selected;html+=`<button type="button" class="calendar-day${sel?' selected':''}${disabled?' disabled':''}" ${disabled?'disabled':''} onclick="pickApprovalDate(${id},'${value}')">${day}</button>`}cal.querySelector('.calendar-days').innerHTML=html}
 
 async function publishSelectedPlatforms(id,platforms,scheduled){
-  const payload=approvalPayload(id,scheduled);if(!payload)return;if(scheduled&&platforms.some(x=>x!=='youtube')){toast('Agendamento beta: somente YouTube. Reels e TikTok publicam imediatamente.');return}
+  const payload=approvalPayload(id,scheduled);if(!payload)return;if(platforms.includes('instagram')&&payload.privacy_status!=='public'){toast('Instagram não possui envio privado por vídeo. Selecione Público para confirmar.');return}if(scheduled&&platforms.some(x=>x!=='youtube')){toast('Agendamento beta: somente YouTube. Reels e TikTok publicam imediatamente.');return}
   const card=setApprovalBusy(id,scheduled?'Aprovando e agendando…':'Publicando nas plataformas…');
   try{await api(`/api/jobs/${id}/approve`,{method:'POST'});const out=await api(`/api/publications/${id}/multi-publish`,{method:'POST',body:JSON.stringify({...payload,platforms,tiktok_privacy:'SELF_ONLY'})});const ok=Object.entries(out.results||{}).filter(([,v])=>v.ok).map(([k])=>k);const fail=Object.entries(out.results||{}).filter(([,v])=>!v.ok);if(ok.length)toast(`Publicado: ${ok.join(', ')} ✓`);if(fail.length){const msg=fail.map(([k,v])=>`${k}: ${v.error}`).join(' · ');if(card){const st=card.querySelector('.approval-status');st.hidden=false;st.classList.add('error');st.textContent=msg}if(!ok.length)await restoreApproval(id)}await loadJobs();await loadPublications()}catch(e){console.error(e);await restoreApproval(id);toast(e?.message||'Não consegui publicar')}
 }

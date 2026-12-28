@@ -34,6 +34,7 @@ from cryptography.fernet import Fernet
 
 from .processing import ProcessingQueue, current_task
 from .storage import Media, database
+from .gameplay import visual_windows, valid_creator_box
 
 load_dotenv()
 log = logging.getLogger("uvicorn.error").getChild("cpm.main")
@@ -54,7 +55,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.25.2"
+APP_VERSION = "10.26.0"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -325,6 +326,7 @@ class JobCreate(BaseModel):
     create_subtitles: bool = False
     cover_type: Literal["ai", "frame", "none"] | None = None
     source_mode: str = "youtube_auto"
+    short_layout: Literal["auto", "fit", "crop"] = "auto"
 
 
 class SourceSelection(BaseModel):
@@ -334,7 +336,7 @@ class SourceSelection(BaseModel):
 class PublicationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=5000)
-    privacy_status: str = "public"
+    privacy_status: Literal["public", "unlisted", "private"] = "private"
     publish_at: str | None = None
     made_for_kids: bool = False
 
@@ -1616,14 +1618,17 @@ def _make_clip(
     volume = max(0.0, min(2.0, float(volume)))
     grade = f"eq=brightness={brightness:.4f}:contrast={contrast:.4f}:saturation={saturation:.4f}"
 
-    if output_format == "horizontal":
+    gameplay_segments, creator_segments = [], []
+    fit = output_format == "short" and layout_mode in {"fit", "fit_creator"}
+    if fit:
+        base = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101820")
+    elif output_format == "horizontal":
         base = f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
     elif output_format in {"square", "portrait"}:
         base = (f"scale={zoom_w}:{zoom_h}:force_original_aspect_ratio=increase:force_divisible_by=2,"
                 f"crop={width}:{height}:(iw-{width})*{action_x:.4f}:(ih-{height})/2")
     else:
-        gameplay_segments = []
-        creator_segments = []
         for item in (focus_sequence or []):
             if not isinstance(item, dict):
                 continue
@@ -1651,8 +1656,33 @@ def _make_clip(
 
     base = f"fps=fps=30:round=near,setsar=1,{base}"
     force_pip = layout_mode == "gameplay_creator"
-    show_pip = output_format == "short" and (force_pip or bool(creator_segments))
-    if show_pip:
+    show_pip = output_format == "short" and not fit and (force_pip or bool(creator_segments))
+    box = valid_creator_box({"present": True, **creator_box}) if fit and layout_mode == "fit_creator" and isinstance(creator_box, dict) else None
+    # Only put the enlarged webcam into existing upper padding on a wide source.
+    if box:
+        try:
+            raw = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height", "-of", "json", str(source)], timeout=15)
+            dims = json.loads(raw)["streams"][0]
+            if float(dims["width"]) / float(dims["height"]) < 1.5:
+                box = None
+        except (subprocess.SubprocessError, KeyError, IndexError, ValueError, TypeError, ZeroDivisionError):
+            box = None
+    if box:
+        # The second pane is bounded by the letterbox space; the game stays intact.
+        fc = (f"[0:v]split=2[full][cam];[full]{base}[bg];"
+              f"[cam]crop=iw*{box['w']:.4f}:ih*{box['h']:.4f}:iw*{box['x']:.4f}:ih*{box['y']:.4f},"
+              f"scale={width*3//5}:{height//5}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[pip];"
+              f"[bg][pip]overlay=(W-w)/2:{height//20},{grade}[graded]")
+        out_label = "graded"
+        if ass_path:
+            fc += f";[graded]ass={ass_path.name}[vout]"
+            out_label = "vout"
+        cmd = ["ffmpeg", "-y", "-ss", str(round(start, 2)), "-i", str(source), "-t", str(round(seconds, 2)),
+               "-filter_complex", fc, "-map", f"[{out_label}]", "-map", "0:a?", "-c:v", "libx264",
+               "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac",
+               "-movflags", "+faststart", str(output)]
+    elif show_pip:
         box = creator_box if isinstance(creator_box, dict) else {}
         try:
             bx = max(0.0, min(0.95, float(box.get("x", 0.70))))
@@ -1685,6 +1715,8 @@ def _make_clip(
                "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
                "-c:a", "aac", "-movflags", "+faststart", str(output)]
 
+    if fit:
+        cmd[cmd.index("-crf")+1] = "25"
     cmd.pop()
     if mute_audio or volume <= 0:
         cmd.append("-an")
@@ -2055,7 +2087,7 @@ def edit_job(job_id: int, body: JobEditCreate, request: Request):
     job["subtitles"]=subs; job["subtitles_burned"]=bool(subs)
     if body.crop_x is not None: job["crop_x"]=body.crop_x
     if body.crop_zoom is not None: job["crop_zoom"]=body.crop_zoom
-    if body.layout_mode in {"auto","gameplay","gameplay_creator"}: job["layout_mode"]=body.layout_mode
+    if body.layout_mode in {"auto","gameplay","gameplay_creator","fit","fit_creator"}: job["layout_mode"]=body.layout_mode
     if body.caption_preset in {"clean","creator","gaming","impact"}: job["caption_preset"]=body.caption_preset
     if body.safe_zone in {"all","youtube","instagram","tiktok"}: job["safe_zone"]=body.safe_zone
     start=float(job.get("start_seconds",0)); end=float(job.get("end_seconds",start+1)); duration=max(1.0,end-start)
@@ -2159,26 +2191,18 @@ def _transcript_for_upload(source, duration):
     return transcript
 
 
-def _visual_windows(body, duration, lower=0.0):
-    """Bounded, valid candidate windows. No model can invent an out-of-range timestamp."""
-    span = duration - lower
-    if span < body.min_seconds:
-        return []
-    length = min(span, body.max_seconds, max(body.min_seconds, min(35, (body.min_seconds + body.max_seconds) / 2, span/body.quantity)))
-    # At most six windows (18 images) per analysis, even for very long streams.
-    count = min(6, max(1, math.ceil((span-length) / max(1, length/2)) + 1))
-    return [{"id": i+1, "start": lower + (span-length)*i/max(1, count-1),
-             "end": min(duration, lower + (span-length)*i/max(1, count-1)+length)}
-            for i in range(count)]
+def _visual_windows(body, duration, lower=0.0, subtitles=()):
+    return visual_windows(body, duration, lower, subtitles)
 
 
 def _visual_highlights(body, source, subtitles, duration, lower=0.0):
-    windows = _visual_windows(body, duration, lower)
+    windows = _visual_windows(body, duration, lower, subtitles)
     if not windows:
         raise HTTPException(422, "O vídeo é mais curto que a duração mínima do corte. Reduza a duração mínima.")
     if not os.getenv("OPENAI_API_KEY"):
         raise HTTPException(503, "Configure OPENAI_API_KEY para analisar imagens do vídeo.")
     processing.progress(46, "Analisando imagens do vídeo para encontrar momentos interessantes")
+    gameplay = "gameplay" in body.focus.lower()
     prompt = (
         "Você é editor de vídeos do Corta Pra Mim. Avalie as janelas candidatas pelas imagens amostradas "
         "em ordem temporal e pelas falas disponíveis. Não é o vídeo completo: não invente ações, falas ou resultados. "
@@ -2187,16 +2211,24 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
         "sem afirmar que é viral. Escolha somente IDs de janelas fornecidas, sem sobreposição. "
         f"Objetivo: {body.focus}. Palavras-chave: {', '.join(w[:100] for w in body.keywords)}. "
         f"Escolha pelo menos uma e até {body.quantity} janelas. Retorne JSON com highlights, contendo id numérico, score (0-100), "
-        "title, reason e caption em português. Descreva apenas o que as amostras sustentam."
+        "title, reason e caption em português. Descreva apenas o que as amostras sustentam. "
+        "Prefira um gancho compreensível, desenvolvimento e conclusão; não confunda conversa comum com reação. "
     )
+    if gameplay:
+        prompt += (
+            "Para gameplay, creator_box só pode indicar uma webcam retangular fixa visível na mesma posição em todas "
+            "as imagens da janela. Não marque pessoas dentro do jogo ou cenas de câmera que mudam. "
+            "Informe present=false e coordenadas zero se houver dúvida; caso contrário, informe x,y,w,h normalizados de 0 a 1."
+        )
     content = [{"type": "input_text", "text": prompt}]
     considered = {}
     with tempfile.TemporaryDirectory(prefix="cpm-frames-") as temp:
         frame = Path(temp) / "sample.jpg"
-        for window in windows:
+        for index, window in enumerate(windows):
+            processing.progress(46 + int(4*index/len(windows)), f"Analisando imagens: trecho {index+1} de {len(windows)}")
             a, b = window["start"], window["end"]
             samples = []
-            for fraction in (0.12, 0.5, 0.88):
+            for fraction in ((0.2, 0.8) if gameplay else (0.12, 0.5, 0.88)):
                 timestamp = a+(b-a)*fraction
                 frame.unlink(missing_ok=True)
                 try:
@@ -2214,7 +2246,7 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
                     log.warning("Não foi possível extrair uma imagem para análise editorial")
             if not samples:
                 continue
-            considered[window["id"]] = window
+            considered[window["id"]] = {**window, "sample_count": len(samples)//2}
             words = " ".join(str(item.get("text", "")) for item in subtitles
                              if item["start"] < b and item["end"] > a)[:1500]
             content.append({"type": "input_text", "text": f"Janela {window['id']}: {a:.2f}–{b:.2f}s. Falas: {words or 'indisponíveis'}"})
@@ -2227,6 +2259,10 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
     fields = {"id": {"type": "integer", "enum": list(considered)},
               "score": {"type": "integer"}, "title": {"type": "string"},
               "reason": {"type": "string"}, "caption": {"type": "string"}}
+    if gameplay:
+        fields["creator_box"] = {"type": "object", "properties": {
+            "present": {"type": "boolean"}, **{k: {"type": "number"} for k in ("x", "y", "w", "h")}},
+            "required": ["present", "x", "y", "w", "h"], "additionalProperties": False}
     schema = {"type": "object", "properties": {"highlights": {"type": "array", "minItems": 1,
               "maxItems": min(body.quantity, len(considered)), "items": {
                   "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}},
@@ -2235,7 +2271,7 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
                          "input": [{"role": "user", "content": content}],
                          "text": {"format": {"type": "json_schema", "name": "cpm_visual_selection",
                                              "schema": schema, "strict": True}},
-                         "max_output_tokens": 1800, "store": False}, timeout=100)
+                         "max_output_tokens": 2600 if gameplay else 1800, "store": False}, timeout=100)
     if data.get("status") == "incomplete":
         raise HTTPException(502, "A análise visual retornou uma resposta incompleta. Tente novamente.")
     if any(part.get("type") == "refusal" for message in data.get("output", []) if isinstance(message, dict)
@@ -2251,7 +2287,7 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
         if not isinstance(item, dict):
             continue
         chosen = item.get("id")
-        if isinstance(chosen, str) and re.fullmatch(r"[1-6]", chosen):
+        if isinstance(chosen, str) and re.fullmatch(r"[0-9]{1,2}", chosen):
             chosen = int(chosen)
         if type(chosen) != int or chosen not in considered:
             continue
@@ -2264,7 +2300,8 @@ def _visual_highlights(body, source, subtitles, duration, lower=0.0):
         selected.append({"start": window["start"], "end": window["end"], "score": score,
                          "title": str(item.get("title") or "Sugestão visual")[:100],
                          "reason": ("Análise visual por amostragem: " + str(item.get("reason") or "sugestão para revisar"))[:500],
-                         "caption": str(item.get("caption") or "")[:1000], "analysis_method": "visual_samples"})
+                         "caption": str(item.get("caption") or "")[:1000], "analysis_method": "visual_samples",
+                         "creator_box": valid_creator_box(item.get("creator_box")) if gameplay and window.get("sample_count", 0) >= 2 else None})
     result = []
     for item in sorted(selected, key=lambda h: h["score"], reverse=True):
         if any(item["start"] < other["end"] and item["end"] > other["start"] for other in result):
@@ -2340,17 +2377,23 @@ def create_job(body, request):
     if not source and not subtitles:
         _require_source(request, video_id)
 
-    signature = [body.min_seconds, body.max_seconds, body.quantity, body.format, body.focus, body.keywords, "editorial-v3"]
+    signature = [body.min_seconds, body.max_seconds, body.quantity, body.format, body.focus, body.keywords, "editorial-v4"]
     with _db() as con:
         cached = con.execute("SELECT data FROM analyses WHERE owner=? AND video_id=? AND updated>?",
                              (_owner_id(request), video_id, time.time()-7*86400)).fetchone()
     saved = json.loads(cached["data"]) if cached else None
     name = source.name if source else None
+    if (source and not subtitles and saved and saved.get("source_file") == name
+            and abs(float(saved.get("duration", 0))-duration) <= 0.1):
+        subtitles = saved.get("subtitles", [])
     if (saved and saved["signature"] == signature
             and (saved.get("source_file") == name or
-                 source and not saved.get("source_file") and abs(saved["duration"]-duration) <= 2)
+                 source and not saved.get("source_file") and "gameplay" not in body.focus.lower()
+                 and abs(saved["duration"]-duration) <= 2)
             and (not source or all(item["end"] <= duration for item in saved["highlights"]))):
         highlights = saved["highlights"]
+        if not subtitles and source and saved.get("source_file") == name:
+            subtitles = saved.get("subtitles", [])
     else:
         if source and not subtitles:
             subtitles = _transcript_for_upload(source, duration)
@@ -2363,7 +2406,7 @@ def create_job(body, request):
             con.execute("""INSERT INTO analyses(owner,video_id,data,updated) VALUES(?,?,?,?)
                            ON CONFLICT(owner,video_id) DO UPDATE SET data=excluded.data,updated=excluded.updated""",
                         (_owner_id(request), video_id, json.dumps({"signature": signature,
-                         "highlights": highlights, "duration": duration, "source_file": name}), time.time()))
+                         "highlights": highlights, "duration": duration, "source_file": name, "subtitles": subtitles}), time.time()))
     if not source:
         raise HTTPException(409, detail={"code": "SOURCE_UPLOAD_REQUIRED", "ai_analyzed": True,
             "message": "A IA encontrou trechos nas legendas oficiais. Envie o arquivo original para renderizar os cortes."})
@@ -2389,7 +2432,16 @@ def create_job(body, request):
                         log.warning("Legenda opcional indisponível no corte visual: HTTP %s", exc.status_code)
                         timed = []
                     clip_subtitles = _absolute_clip_subtitles(timed, start, end-start)
-            clip = _make_clip(source, job_id, start, end-start, output_format=body.format, subtitles=clip_subtitles)
+            gameplay = "gameplay" in body.focus.lower()
+            creator_box = highlight.get("creator_box") if gameplay else None
+            layout = "auto"
+            if body.format == "short":
+                if body.short_layout == "fit" or (gameplay and body.short_layout == "auto"):
+                    layout = "fit_creator" if creator_box and body.short_layout == "auto" else "fit"
+                elif body.short_layout == "crop":
+                    layout = "gameplay"
+            clip = _make_clip(source, job_id, start, end-start, output_format=body.format,
+                              subtitles=clip_subtitles, layout_mode=layout, creator_box=creator_box)
             elapsed = round(end-start)
             job = {"id": job_id, "owner_id": _owner_id(request), "source": video_id, "source_url": youtube_url,
                    "title": highlight["title"], "type": "Video" if body.format == "horizontal" else "Short",
@@ -2399,7 +2451,7 @@ def create_job(body, request):
                    "analysis_method": highlight.get("analysis_method", "transcript"),
                    "preview_url": f"/media/clips/clip-{job_id}.mp4", "settings": body.model_dump(),
                    "format": body.format, "source_mode": "upload", "source_file": source.name,
-                   "layout_mode": "auto", "crop_x": 0.5, "subtitles": clip_subtitles,
+                   "layout_mode": layout, "creator_box": creator_box, "crop_x": 0.5, "subtitles": clip_subtitles,
                    "subtitles_burned": bool(clip_subtitles), "publication": None}
             if body.create_subtitles and not clip_subtitles:
                 job["subtitle_warning"] = "Não foi possível gerar legendas neste corte. Revise o vídeo original."
@@ -2621,6 +2673,8 @@ def publish_job(job_id: int, body: PublicationCreate, request: Request):
         raise HTTPException(409, "O corte precisa estar aprovado antes de publicar.")
     if body.privacy_status not in {"public", "unlisted", "private"}:
         raise HTTPException(422, "Privacidade inválida.")
+    if body.publish_at and body.privacy_status != "public":
+        raise HTTPException(422, "Agendar no YouTube torna o vídeo público na data escolhida. Selecione Público para confirmar.")
 
     status = {
         "privacyStatus": "private" if body.publish_at else body.privacy_status,
@@ -2673,6 +2727,10 @@ def multi_publish_job(job_id: int, body: MultiPublicationCreate, request: Reques
     platforms=list(dict.fromkeys([p.lower() for p in body.platforms if p.lower() in {"youtube","instagram","tiktok"}]))
     if not platforms: raise HTTPException(422,"Selecione ao menos uma plataforma.")
     if body.publish_at and any(p != "youtube" for p in platforms): raise HTTPException(422,"Nesta beta, o agendamento automático está disponível apenas para YouTube. Instagram e TikTok publicam imediatamente.")
+    if body.publish_at and body.privacy_status != "public":
+        raise HTTPException(422, "Agendar no YouTube torna o vídeo público na data escolhida. Selecione Público para confirmar.")
+    if "instagram" in platforms and body.privacy_status != "public":
+        raise HTTPException(422, "O Instagram não oferece publicação privada por vídeo. Selecione Público para confirmar o envio.")
     results={}; clip_path=_job_clip_path(job); caption=(body.description.strip() or body.title.strip())
     if "youtube" in platforms:
         if not request.session.get("youtube_access_token"): results["youtube"]={"ok":False,"error":"YouTube não conectado"}

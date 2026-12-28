@@ -94,3 +94,11 @@ O teste usa vídeos sintéticos e o FFmpeg local. As APIs externas são simulada
 - [YouTube Data API](https://developers.google.com/youtube/data/reference/rest) e [download de vídeos próprios](https://support.google.com/youtube/answer/56100)
 - [Plano Neon Free](https://neon.com/pricing) e [franquia do Cloudflare R2](https://developers.cloudflare.com/r2/pricing/)
 - [Modelos da OpenAI](https://developers.openai.com/api/docs/models) e [modelos do Gemini](https://ai.google.dev/gemini-api/docs/models)
+
+## v10.26.0 — beta gameplay
+
+- Até 12 janelas de gameplay distribuídas pela duração, escolhidas por pistas de reação e palavras-chave na transcrição. Cada janela usa até duas imagens; o limite é 24 imagens, não uma análise de todos os frames. Os intervalos não se sobrepõem.
+- Shorts de gameplay preservam o quadro inteiro por padrão. A IA pode ampliar uma webcam fixa quando a identifica em ambas as imagens e fornece coordenadas válidas, sem ocultar a cena do jogo. Sem webcam confiável, mantém o quadro inteiro. O editor permite escolher quadro inteiro ou recorte central.
+- O layout preservado evita ampliar o vídeo horizontal antes do recorte, usa CRF 25 e mantém 720×1280, 30 fps e áudio. Transcrições são reaproveitadas no cache da mesma fonte e conta para novas seleções (quando já disponíveis).
+- Privado é o padrão de publicação. Agendamento no YouTube exige confirmação explícita de Público; Instagram também exige Público, pois não há opção privada por vídeo. Nenhuma publicação automática foi habilitada.
+- Arquivos WebM são aceitos na seleção de origem. O limite atual de 700 MB e o padrão de 240 minutos continuam. Teste lives longas em ambiente isolado; a precisão de jogadas sem fala continua limitada pela amostragem.
