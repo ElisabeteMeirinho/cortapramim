@@ -55,7 +55,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.25.3"
+APP_VERSION = "10.25.4"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -338,6 +338,13 @@ class PublicationCreate(BaseModel):
     privacy_status: str = "public"
     publish_at: str | None = None
     made_for_kids: bool = False
+
+class ApprovalDraftCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=5000)
+    privacy_status: Literal["public", "unlisted", "private"] = "private"
+    made_for_kids: bool = False
+
 
 class MultiPublicationCreate(PublicationCreate):
     platforms: list[str] = Field(default_factory=lambda: ["youtube"])
@@ -2579,6 +2586,30 @@ def preview_endpoint(body: GuidedPreviewCreate, request: Request):
     if not _owner_id(request):
         raise HTTPException(401, "Faça login.")
     return create_guided_preview(body, request)
+
+
+@app.patch("/api/jobs/{job_id}/approval-draft")
+def save_approval_draft(job_id: int, body: ApprovalDraftCreate, request: Request):
+    owner = _owner_id(request)
+    if not owner:
+        raise HTTPException(401, "Faça login.")
+    if not body.title.strip():
+        raise HTTPException(422, "Digite um título.")
+    with _db() as con:
+        if not DATABASE_URL:
+            con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT data FROM clips WHERE id=? AND owner=?" +
+                          (" FOR UPDATE" if DATABASE_URL else ""), (job_id, owner)).fetchone()
+        if not row:
+            raise HTTPException(404, "Corte não encontrado.")
+        job = json.loads(row["data"])
+        if job.get("publication") or job.get("status") != "Pronto para aprovação":
+            raise HTTPException(409, "Este corte não está aguardando aprovação.")
+        draft = body.model_dump()
+        draft["title"] = body.title.strip()
+        job["approval_draft"] = draft
+        _save_job(job, con)
+    return job
 
 
 @app.post("/api/jobs/{job_id}/approve")

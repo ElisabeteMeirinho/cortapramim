@@ -438,8 +438,8 @@ async function restoreAutomaticProcessing() {
     if (button) button.disabled = false;
   }
 }
-function approvalDefaultTitle(job){const t=String(job?.title||'').trim();if(t&&!/^Novo Short(?: #Shorts)?$/i.test(t))return t;const reason=String(job?.ai_reason||'').trim().replace(/[.!?].*$/,'').slice(0,72);return reason||'Momento em destaque'}
-function approvalDefaultDescription(job){const c=String(job?.caption||'').trim();return c?`${c}\n\n#Shorts`:'Corte criado com Corta Pra Mim.\n\n#Shorts'}
+function approvalDefaultTitle(job){const t=String(job?.approval_draft?.title||job?.post_title||job?.title||'').trim();if(t&&!/^Novo Short(?: #Shorts)?$/i.test(t))return t;const reason=String(job?.ai_reason||'').trim().replace(/[.!?].*$/,'').slice(0,72);return reason||'Momento em destaque'}
+function approvalDefaultDescription(job){if(typeof job?.approval_draft?.description==='string')return job.approval_draft.description;const post=[job?.post_description,job?.hashtags].map(x=>String(x||'').trim()).filter(Boolean).join('\n\n');if(post)return post;const c=String(job?.caption||'').trim();return c?`${c}\n\n#Shorts`:'Corte criado com Corta Pra Mim.\n\n#Shorts'}
 function approvalCard(job){
   const isShort=job.type==='Short';
   const youtubeLabel=isShort?'YouTube Shorts':'YouTube Video';
@@ -450,9 +450,10 @@ function approvalCard(job){
       <div class="approval-publish-fields">
         <label>Título no YouTube<input class="approval-title" maxlength="100" value="${escapeHtml(approvalDefaultTitle(job))}"></label>
         <label>Descrição<textarea class="approval-description" maxlength="5000" rows="3">${escapeHtml(approvalDefaultDescription(job))}</textarea></label>
-        <div class="approval-meta-row"><label>Privacidade<select class="approval-privacy"><option value="public">Público</option><option value="unlisted">Não listado</option><option value="private">Privado</option></select></label><label class="kids-check"><input class="approval-kids" type="checkbox"> Conteúdo para crianças</label></div>
+        <div class="approval-meta-row"><label>Privacidade<select class="approval-privacy"><option value="public" ${job.approval_draft?.privacy_status==='public'?'selected':''}>Público</option><option value="unlisted" ${job.approval_draft?.privacy_status==='unlisted'?'selected':''}>Não listado</option><option value="private" ${!job.approval_draft||job.approval_draft.privacy_status==='private'?'selected':''}>Privado</option></select></label><label class="kids-check"><input class="approval-kids" type="checkbox" ${job.approval_draft?.made_for_kids?'checked':''}> Conteúdo para crianças</label></div>
       </div>
       <div class="approval-actions">
+        <button class="ghost approval-save-draft" type="button" onclick="saveApprovalDraft(${job.id})">▣ Salvar rascunho</button>
         <button class="primary approve-publish-main" type="button" onclick="openPublishDrawer(${job.id},false)">✓ Aprovar/Publicar</button>
         <button class="ghost" type="button" onclick="openPublishDrawer(${job.id},true)">🕒 Aprovar e Agendar</button>
         <button class="danger" type="button" onclick="reject(${job.id})">❌ Reprovar</button>
@@ -534,6 +535,17 @@ function approvalPayload(id,scheduled=false){
   if(scheduled){const date=card.querySelector('.approval-date').value,time=card.querySelector('.approval-time').value;if(!date||!time){toast('Escolha a data e a hora');return null}const d=new Date(`${date}T${time}:00`);if(Number.isNaN(d.getTime())||d<=new Date()){toast('Escolha uma data e hora futuras');return null}publishAt=d.toISOString()}
   return {title,description:card.querySelector('.approval-description').value,privacy_status:card.querySelector('.approval-privacy').value,publish_at:publishAt,made_for_kids:card.querySelector('.approval-kids').checked};
 }
+window.saveApprovalDraft=async id=>{
+  const payload=approvalPayload(id,false);if(!payload)return;
+  const card=document.querySelector(`[data-approval-job="${id}"]`);if(!card)return;
+  const button=card.querySelector('.approval-save-draft');const status=card.querySelector('.approval-status');
+  button.disabled=true;status.hidden=false;status.classList.remove('error');status.textContent='Salvando rascunho…';
+  try{
+    const job=await api(`/api/jobs/${id}/approval-draft`,{method:'PATCH',body:JSON.stringify(payload)});
+    jobsById[String(id)]=job;status.textContent='Rascunho salvo. Nenhuma publicação realizada.';toast('Rascunho salvo ✓');
+  }catch(e){status.classList.add('error');status.textContent=e.message||'Não consegui salvar o rascunho.';}
+  finally{button.disabled=false;}
+};
 function setApprovalBusy(id,msg){const card=document.querySelector(`[data-approval-job="${id}"]`);if(!card)return null;card.querySelectorAll('button,input,textarea,select').forEach(x=>x.disabled=true);const s=card.querySelector('.approval-status');s.hidden=false;s.classList.remove('error');s.textContent=msg;return card}
 async function restoreApproval(id){try{await api(`/api/jobs/${id}/restore-approval`,{method:'POST'})}catch(e){console.error('Falha ao restaurar aprovação',e)}}
 window.approveOnly=async id=>{setApprovalBusy(id,'Aprovando…');try{await api(`/api/jobs/${id}/approve`,{method:'POST'});toast('Corte aprovado ✓');await loadJobs()}catch(e){toast('Não consegui aprovar');await loadJobs()}};
