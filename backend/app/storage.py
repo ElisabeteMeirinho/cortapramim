@@ -49,7 +49,8 @@ def object_client():
         "s3",
         endpoint_url=os.getenv("MEDIA_S3_ENDPOINT"),
         config=Config(signature_version="s3v4", connect_timeout=5, read_timeout=30,
-                      retries={"total_max_attempts": 2}, max_pool_connections=4),
+                      retries={"total_max_attempts": 2}, max_pool_connections=4,
+                      s3={"addressing_style": "path"}),
     )
 
 
@@ -57,6 +58,11 @@ class Media:
     def __init__(self, root):
         self.root = root
         self.bucket = os.getenv("MEDIA_S3_BUCKET")
+
+    def verify(self):
+        if not self.bucket or not os.getenv("MEDIA_S3_ENDPOINT"):
+            raise RuntimeError("Configure MEDIA_S3_BUCKET e MEDIA_S3_ENDPOINT para armazenamento persistente.")
+        object_client().head_bucket(Bucket=self.bucket)
 
     def key(self, path):
         return "cortapramim/" + path.relative_to(self.root).as_posix()

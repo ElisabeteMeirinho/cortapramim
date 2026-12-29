@@ -41,8 +41,12 @@ log = logging.getLogger("uvicorn.error").getChild("cpm.main")
 
 @asynccontextmanager
 async def lifespan(app):
+    if REQUIRE_PERSISTENCE:
+        if not DATABASE_URL:
+            raise RuntimeError("DATABASE_URL é obrigatória no modo persistente.")
+        await run_in_threadpool(media.verify)
     await run_in_threadpool(_init_db)
-    log.info("Serviço CPM iniciado, armazenamento de mídia externo: %s", bool(media.bucket))
+    log.info("Serviço CPM iniciado, banco externo: %s, armazenamento de mídia externo: %s", bool(DATABASE_URL), bool(media.bucket))
     processing.stop.clear()
     worker = threading.Thread(target=processing.run, name="cpm-processing", daemon=True)
     worker.start()
@@ -104,6 +108,7 @@ MAX_SOURCE_UPLOAD_BYTES = int(os.getenv("MAX_SOURCE_UPLOAD_MB", "700")) * 1024 *
 
 media = Media(MEDIA_DIR)
 DATABASE_URL = os.getenv("DATABASE_URL")
+REQUIRE_PERSISTENCE = os.getenv("CPM_REQUIRE_PERSISTENCE", "false").lower() == "true"
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-only-secret-change-me")
 JOB_CONTEXT = Fernet(base64.urlsafe_b64encode(hashlib.sha256(
     ("cpm-processing:" + SESSION_SECRET).encode()
@@ -464,7 +469,8 @@ def _fetch_google_user(access_token: str):
 
 @app.get("/api/health")
 def health():
-    return {"name":"Corta Pra Mim API","status":"ok","version":APP_VERSION,"environment":"render" if RENDER_URL else "local"}
+    return {"name":"Corta Pra Mim API","status":"ok","version":APP_VERSION,"environment":"render" if RENDER_URL else "local",
+            "persistence":{"database":bool(DATABASE_URL),"media":bool(media.bucket),"required":REQUIRE_PERSISTENCE}}
 
 
 @app.get("/api/status")
