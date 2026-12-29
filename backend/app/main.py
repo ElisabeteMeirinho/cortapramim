@@ -34,6 +34,7 @@ from cryptography.fernet import Fernet
 
 from .processing import ProcessingQueue, current_task
 from .storage import Media, database
+from .video_join import join_videos, MAX_JOIN_FILES, MAX_JOIN_BYTES
 
 load_dotenv()
 log = logging.getLogger("uvicorn.error").getChild("cpm.main")
@@ -54,7 +55,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.25.2"
+APP_VERSION = "10.25.3"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -1018,6 +1019,54 @@ def lives(request: Request):
 @app.post("/api/sources/upload")
 async def upload_standalone_source(request: Request, file: UploadFile = File(...)):
     return await _save_uploaded_source(request, "local_" + uuid.uuid4().hex, file)
+
+
+_join_lock = threading.Lock()
+
+
+@app.post("/api/sources/join")
+async def join_standalone_sources(request: Request, files: list[UploadFile] = File(...)):
+    if not _owner_id(request):
+        raise HTTPException(401, "Faça login para juntar seus vídeos.")
+    if not 2 <= len(files) <= MAX_JOIN_FILES:
+        raise HTTPException(422, "Selecione de 2 a 5 vídeos.")
+    if not _join_lock.acquire(blocking=False):
+        raise HTTPException(429, "Já estamos juntando vídeos. Tente novamente em instantes.")
+    video_id = "local_" + uuid.uuid4().hex
+    target = SOURCE_DIR / f"upload-{uuid.uuid4().hex}.mp4"
+    try:
+        with tempfile.TemporaryDirectory(prefix="cpm-join-", dir=SOURCE_DIR) as folder:
+            paths = []
+            total = 0
+            for i, file in enumerate(files):
+                path = Path(folder) / f"input-{i}{_safe_source_extension(file.filename)}"
+                await _stream_source_upload(file, path)
+                total += path.stat().st_size
+                if total > MAX_JOIN_BYTES:
+                    raise HTTPException(413, "Os vídeos juntos devem ter até 150 MB.")
+                paths.append(path)
+            result = Path(folder) / "joined.mp4"
+            try:
+                duration = await run_in_threadpool(join_videos, paths, result)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise HTTPException(422, str(exc) if isinstance(exc, ValueError) else "Vídeo inválido.") from exc
+            except (subprocess.SubprocessError, OSError) as exc:
+                raise HTTPException(422, "Não foi possível juntar os vídeos. Verifique os arquivos.") from exc
+            result.replace(target)
+        await run_in_threadpool(media.save, target)
+        with _db() as con:
+            con.execute("INSERT INTO sources(owner,video_id,filename) VALUES(?,?,?)",
+                        (_owner_id(request), video_id, target.name))
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        _join_lock.release()
+        for file in files:
+            await file.close()
+    return {"ok": True, "video_id": video_id, "source_mode": "upload",
+            "source_url": f"/media/sources/{target.name}", "duration_seconds": round(duration, 2),
+            "filename": "Vídeos unidos.mp4"}
 
 
 async def _save_uploaded_source(request, video_id, file):
@@ -2826,4 +2875,5 @@ def protected_media(media_path: str, request: Request):
 
 if FRONTEND_DIR.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+
 

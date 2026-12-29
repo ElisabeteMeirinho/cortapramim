@@ -801,26 +801,28 @@ async function prepareInlineEditor(){
   setInlineLoading('Não consegui preparar o vídeo: '+String(e.message||'erro desconhecido').slice(0,180),{error:true});
  }
 }
-async function openManualUpload(){
- const file=$('#standaloneFile')?.files?.[0];if(!file){toast('Escolha primeiro um vídeo MP4 ou MOV.');return}
- const requestId=++editorSourceRequestSequence,btn=$('#loadManualSource'),status=$('#manualUploadStatus');
+async function openManualUpload(selectedFiles){
+ const joining=Array.isArray(selectedFiles), file=joining?null:$('#standaloneFile')?.files?.[0];
+ if(joining?(selectedFiles.length<2||selectedFiles.length>5):!file){toast('Escolha vídeos MP4 ou MOV.');return}
+ const displayName=joining?'Vídeos unidos.mp4':file.name;
+ const requestId=++editorSourceRequestSequence,btn=$(joining?'#loadJoinedSource':'#loadManualSource'),status=$('#manualUploadStatus');
  hideSourceUpload();const staleLoading=$('#inlineLoading');if(staleLoading){staleLoading.hidden=true;staleLoading.classList.remove('busy','error')}
- btn.disabled=true;btn.textContent='Enviando vídeo…';
- if(status){status.hidden=false;status.textContent='Enviando seu vídeo para o editor…';status.className='create-status'}
+ btn.disabled=true;btn.textContent=joining?'Juntando vídeos…':'Enviando vídeo…';
+ if(status){status.hidden=false;status.textContent=joining?'Juntando seus vídeos em uma única fonte…':'Enviando seu vídeo para o editor…';status.className='create-status'}
  try{
-  const form=new FormData();form.append('file',file);
-  const response=await fetch(API+'/api/sources/upload',{method:'POST',credentials:'include',body:form});
+  const form=new FormData();if(joining)selectedFiles.forEach(f=>form.append('files',f));else form.append('file',file);
+  const response=await fetch(API+(joining?'/api/sources/join':'/api/sources/upload'),{method:'POST',credentials:'include',body:form});
   const data=await response.json().catch(()=>({}));
   if(requestId!==editorSourceRequestSequence)return;
   if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:(data.detail?.message||'Não consegui enviar o vídeo.'));
-  manualSourceId=data.video_id;manualSourceName=file.name;manualClipQueue=[];manualEditingIndex=null;manualActiveClipIndex=null;renderManualClipQueue();
+  manualSourceId=data.video_id;manualSourceName=displayName;manualClipQueue=[];manualEditingIndex=null;manualActiveClipIndex=null;renderManualClipQueue();
   const src=await api('/api/editor/source/'+encodeURIComponent(manualSourceId));
   if(requestId!==editorSourceRequestSequence)return;
   if(src.source_mode!=='upload')throw new Error('O servidor não reconheceu o arquivo enviado como fonte local.');
   applyGuidedSource(src);hideSourceUpload();
   if($('#sourceUploadFallback'))$('#sourceUploadFallback').hidden=true;
   if($('#inlineLoading'))$('#inlineLoading').hidden=true;
-  if($('#editorPreviewFileName'))$('#editorPreviewFileName').textContent=file.name;
+  if($('#editorPreviewFileName'))$('#editorPreviewFileName').textContent=displayName;
   document.querySelector('.studio-grid-revised')?.classList.add('source-loaded','guided-active');
   $('#inlineGuided').hidden=false;$('#inlineEditorBody').hidden=false;$('#autoOptions').hidden=true;
   if(status){status.textContent='Vídeo carregado. Agora marque os trechos que deseja exportar.';status.className='create-status success'}
@@ -830,10 +832,30 @@ async function openManualUpload(){
   console.error(e);
   if(status){status.hidden=false;status.textContent=e.message||'Falha ao enviar o vídeo.';status.className='create-status error'}
   toast(e.message||'Não consegui abrir o vídeo');
- }finally{if(requestId===editorSourceRequestSequence){btn.disabled=false;btn.textContent='Abrir vídeo no editor'}}
+ }finally{if(requestId===editorSourceRequestSequence){btn.disabled=false;btn.textContent=joining?'Juntar e abrir no editor':'Abrir vídeo no editor'}}
 }
 
 $('#loadManualSource')?.addEventListener('click',openManualUpload);
+let joinVideoFiles=[];
+function renderJoinVideoOrder(){
+ const list=$('#joinVideoOrder'),button=$('#loadJoinedSource');if(!list||!button)return;
+ list.replaceChildren();
+ joinVideoFiles.forEach((file,index)=>{
+  const li=document.createElement('li');li.append(document.createTextNode(file.name+' '));
+  for(const [offset,label] of [[-1,'↑'],[1,'↓']]){
+   const control=document.createElement('button');control.type='button';control.textContent=label;
+   control.setAttribute('aria-label',offset<0?'Mover para cima':'Mover para baixo');
+   control.disabled=index+offset<0||index+offset>=joinVideoFiles.length;
+   control.addEventListener('click',()=>{[joinVideoFiles[index],joinVideoFiles[index+offset]]=[joinVideoFiles[index+offset],joinVideoFiles[index]];renderJoinVideoOrder()});
+   li.append(control);
+  }
+  list.append(li);
+ });
+ button.disabled=joinVideoFiles.length<2||joinVideoFiles.length>5||joinVideoFiles.reduce((total,f)=>total+f.size,0)>150*1024*1024;
+}
+$('#joinVideoFiles')?.addEventListener('change',e=>{joinVideoFiles=Array.from(e.target.files||[]);renderJoinVideoOrder();if($('#loadJoinedSource')?.disabled)toast('Selecione de 2 a 5 vídeos, até 150 MB no total.');});
+$('#loadJoinedSource')?.addEventListener('click',()=>openManualUpload([...joinVideoFiles]));
+
 $('#changeManualSource')?.addEventListener('click',()=>{document.querySelector('.studio-grid-revised')?.classList.remove('source-loaded');$('#jobForm')?.scrollIntoView({behavior:'smooth',block:'center'});});
 
 function setCutMode(mode) {
@@ -1002,3 +1024,4 @@ async function loadAdmin(){
 window.grantAdminAccess=async id=>{const plan=document.getElementById('ap-'+id)?.value,date=document.getElementById('ad-'+id)?.value;if(!date)return toast('Escolha a data final da cortesia.');try{await api('/api/admin/users/'+id+'/access',{method:'POST',body:JSON.stringify({plan,access_source:'admin_comp',ends_at:new Date(date+'T23:59:59Z').toISOString(),status:'active'})});toast('Cortesia atualizada ✓');loadAdmin()}catch(e){toast(e.message||'Não consegui atualizar a cortesia')}};
 $('#adminRefresh')?.addEventListener('click',loadAdmin);
 (async()=>{try{const me=await api('/api/me');const isMaster=me.role==='master';const ml=document.getElementById('masterLink');const mg=document.getElementById('masterNavGroup');if(ml)ml.hidden=!isMaster;if(mg)mg.hidden=!isMaster;if(isMaster){ml?.addEventListener('click',e=>{e.preventDefault();showView('admin');loadAdmin()});document.getElementById('masterNav')?.addEventListener('click',loadAdmin)}}catch{}})();
+

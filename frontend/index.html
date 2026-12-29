@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=10.25.2" />
+  <link rel="stylesheet" href="styles.css?v=10.25.3" />
 </head>
 <body>
 <div class="noise"></div>
@@ -74,7 +74,7 @@
 </section>
 
 <section id="studio" class="view">
-  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.25.2</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Escolha um vídeo e crie cortes no editor manual ou com IA.</p></div></div>
+  <div class="section-title"><div><p class="eyebrow">EDITOR DE VÍDEO <span class="version-chip">v10.25.3</span></p><h2>Edite seus vídeos do seu jeito.</h2><p class="studio-intro">Escolha um vídeo e crie cortes no editor manual ou com IA.</p></div></div>
   <div class="studio-grid studio-grid-revised">
     <form id="jobForm" class="panel form-card">
       <div class="studio-step-heading"><span>1</span><div><b>De onde vem o vídeo?</b><small>Escolha uma das opções abaixo.</small></div></div>
@@ -90,6 +90,13 @@
           <button type="button" id="clearStudioFile" class="studio-clear-file" aria-label="Remover arquivo selecionado" hidden>×</button>
         </div>
         <p class="studio-note">Envie MP4 ou MOV para editar e exportar seus cortes.</p><button id="loadManualSource" class="primary" type="button">Abrir vídeo no editor</button><div id="manualUploadStatus" class="create-status" hidden></div>
+        <details class="synced-video" id="joinVideoPanel"><summary>Juntar vídeos em um só</summary>
+          <p class="studio-note">Selecione de 2 a 5 vídeos, até 90 segundos e 150 MB no total. Ajuste a ordem antes de abrir no editor.</p>
+          <label for="joinVideoFiles">Escolher vídeos</label>
+          <input id="joinVideoFiles" type="file" multiple accept="video/mp4,video/quicktime,.mp4,.mov">
+          <ol id="joinVideoOrder" class="studio-note"></ol>
+          <button id="loadJoinedSource" type="button" class="primary" disabled>Juntar e abrir no editor</button>
+        </details>
       </div>
       <div id="youtubeSourcePanel" class="studio-source-detail">
         <p class="studio-source-help">Escolha um vídeo ou live do seu canal conectado. Para exportar, associe o MP4/MOV original quando necessário.</p>
@@ -180,7 +187,7 @@
 
 <section id="approvals" class="view"><div class="section-title"><div><p class="eyebrow">FILA DE CONTEÚDO</p><h2>Aprovações</h2></div></div><div id="jobList" class="job-list"></div></section>
 <section id="schedule" class="view">
-  <div class="section-title"><div><p class="eyebrow">PUBLICAÇÕES <span class="version-chip">v10.25.2</span></p><h2>Histórico de publicações</h2></div><button id="refreshPublications" class="ghost">↻ Atualizar</button></div>
+  <div class="section-title"><div><p class="eyebrow">PUBLICAÇÕES <span class="version-chip">v10.25.3</span></p><h2>Histórico de publicações</h2></div><button id="refreshPublications" class="ghost">↻ Atualizar</button></div>
   <div class="publish-summary history-summary">
     <article class="panel"><small>PUBLICADOS / AGENDADOS</small><strong id="publishedCount">0</strong><span>no YouTube</span></article>
   </div>
@@ -228,7 +235,7 @@
 .platform-choice-name{display:inline-flex;align-items:center;gap:8px}.choice-platform-logo{width:22px;height:22px;display:inline-block;flex:0 0 22px}
 </style>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=10.25.2"></script>
+<script src="app.js?v=10.25.3"></script>
 </body></html>
 <style>
 /* v10.16.1 — editor de legendas */
@@ -238,3 +245,4 @@
 
 <style id="cpm-v1018-social">.connection-card.instagram.connected,.connection-card.tiktok.connected{box-shadow:inset 0 0 0 1px rgba(126,207,93,.18)}.safe-zone,.caption-preset{min-height:42px}.platform-choice-name{display:inline-flex;align-items:center;gap:8px}.choice-platform-logo{width:22px;height:22px;display:inline-block;flex:0 0 22px}
 </style>
+
