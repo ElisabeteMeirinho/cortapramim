@@ -65,9 +65,11 @@
   <div class="section-title"><div><p class="eyebrow">MASTER</p><h2>Administração</h2><p class="muted">Usuários, acessos, cortesias e pagamentos do Corta Pra Mim.</p></div><span class="master-badge">🛡 Administrador</span></div>
   <div class="metrics admin-metrics"><article><span>Usuários</span><strong id="adminUsersN">—</strong><small>contas cadastradas</small></article><article><span>Pagamentos com atenção</span><strong id="adminPayN">—</strong><small>falha ou pendência</small></article><article><span>Cortesias / parcerias</span><strong id="adminCompN">—</strong><small>acessos ativos</small></article></div>
   <section class="panel admin-panel"><div class="section-head"><div><small>USUÁRIOS E ACESSOS</small><h3>Gerenciar contas</h3></div><button id="adminRefresh" class="ghost" type="button">↻ Atualizar</button></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Usuário</th><th>Plano</th><th>Status</th><th>Origem</th><th>Fim</th><th>Ação Master</th></tr></thead><tbody id="adminRows"><tr><td colspan="6">Carregando…</td></tr></tbody></table></div></section>
+  <section id="infraPanel" class="panel admin-panel" hidden><div class="section-head"><h3>Infraestrutura e armazenamento</h3><button class="ghost" onclick="loadStorageAdmin()">Atualizar</button></div><div id="infraMetrics"></div><div id="infraSettings"></div><div id="infraDetails"></div></section>
 </section>
 
 <section id="videos" class="view">
+  <section id="storageFilesPanel" class="panel" hidden><div class="section-head"><h3>Arquivos temporários</h3><button class="ghost" onclick="loadStorageFiles()">Atualizar</button></div><p class="muted">Vídeos publicados em todas as redes serão excluídos após confirmação. Baixe antes de expirar.</p><div id="storageFiles"></div></section>
   <div class="section-title"><div><p class="eyebrow">BIBLIOTECA</p><h2>Seus vídeos & lives</h2></div><button id="refreshVideos" class="ghost">↻ Atualizar</button></div>
   <div class="tabs"><button class="tab active" data-filter="all">Todos</button><button class="tab" data-filter="live">Lives</button><button class="tab" data-filter="video">Vídeos</button></div>
   <div id="videoGrid" class="video-grid"><div class="empty panel">Conecte o YouTube para carregar seus vídeos.</div></div>

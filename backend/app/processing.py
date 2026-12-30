@@ -15,7 +15,7 @@ current_attempt = ContextVar("processing_attempt", default=None)
 
 
 class ProcessingQueue:
-    def __init__(self, db, db_url, lock_path, seal, unseal, handler, sweep):
+    def __init__(self, db, db_url, lock_path, seal, unseal, handler, sweep, admission=None):
         self.db = db
         self.db_url = db_url
         self.lock_path = lock_path
@@ -23,18 +23,23 @@ class ProcessingQueue:
         self.unseal = unseal
         self.handler = handler
         self.sweep = sweep
+        self.admission = admission
         self.stop = threading.Event()
         self.wake = threading.Event()
 
     def enqueue(self, owner, kind, payload, session, request_key=None):
         task_id = uuid.uuid4().hex
         with self.db() as con:
-            con.execute(
+            if self.admission:
+                con.execute("SELECT pg_advisory_xact_lock(677305218)" if self.db_url else "BEGIN IMMEDIATE")
+            inserted = con.execute(
                 """INSERT INTO processing(id,owner,kind,payload,context,status,progress,stage,created,request_key)
                    VALUES(?,?,?,?,?,'queued',0,?,?,?) ON CONFLICT(owner,request_key) DO NOTHING""",
                 (task_id, owner, kind, json.dumps(payload), self.seal(session),
                  "Na fila", time.time(), request_key),
             )
+            if self.admission and inserted.rowcount:
+                self.admission(con,task_id,owner,kind,payload)
             if request_key:
                 task_id = con.execute(
                     "SELECT id FROM processing WHERE owner=? AND request_key=?", (owner, request_key),
@@ -156,3 +161,4 @@ class ProcessingQueue:
         )
         if cursor.rowcount != 1:
             raise RuntimeError("A tentativa de processamento foi substituída.")
+

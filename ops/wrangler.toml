@@ -1,0 +1,7 @@
+name = "cpm-homolog-cleanup"
+main = "storage-cleanup-worker.js"
+compatibility_date = "2026-12-01"
+[triggers]
+crons = ["17 * * * *"]
+[vars]
+HOMOLOG_URL = "https://cortapramim-homolog-1024.onrender.com"

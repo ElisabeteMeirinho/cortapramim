@@ -34,6 +34,7 @@ from cryptography.fernet import Fernet
 
 from .processing import ProcessingQueue, current_task
 from .storage import Media, database
+from .retention import StoragePolicy, protected, confirmed
 from .video_join import join_videos, MAX_JOIN_FILES, MAX_JOIN_BYTES
 
 load_dotenv()
@@ -41,7 +42,7 @@ log = logging.getLogger("uvicorn.error").getChild("cpm.main")
 
 @asynccontextmanager
 async def lifespan(app):
-    if REQUIRE_PERSISTENCE:
+    if REQUIRE_PERSISTENCE or STORAGE_ENABLED:
         if not DATABASE_URL:
             raise RuntimeError("DATABASE_URL é obrigatória no modo persistente.")
         await run_in_threadpool(media.verify)
@@ -59,7 +60,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.25.4"
+APP_VERSION = "10.26.0"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -129,6 +130,31 @@ def _db():
     return database(DB_PATH, DATABASE_URL)
 
 
+STORAGE_ENABLED = os.getenv("CPM_STORAGE_POLICY_ENABLED", "false").lower() == "true"
+storage_policy = StoragePolicy(_db, DATABASE_URL, media, STORAGE_ENABLED)
+
+def _media_get(path, owner):
+    if not STORAGE_ENABLED:
+        return media.get(path)
+    info = storage_policy.file_info(owner,path)
+    if not info or info["state"] != "ready": return None
+    cold = not path.is_file()
+    result = media.get(path)
+    if cold and result: storage_policy.record_op("B",2)
+    return result
+
+def _persist_render_output(path):
+    if not STORAGE_ENABLED: return media.save(path)
+    task = current_task.get()
+    with _db() as con:
+        row = con.execute("SELECT owner FROM processing WHERE id=?",(task,)).fetchone()
+    if not row: raise HTTPException(409,"Processamento sem reserva de armazenamento.")
+    return storage_policy.save(path,row["owner"],task,task)
+
+def _storage_expiry(owner,path):
+    info = storage_policy.file_info(owner,path)
+    return info["expires"] if info else None
+
 def _init_db():
     if not DATABASE_URL:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -182,6 +208,7 @@ def _init_db():
         );
         CREATE INDEX IF NOT EXISTS processing_status ON processing(status,created);
         """)
+        if STORAGE_ENABLED: storage_policy.init(con)
 
 def _now_iso(): return datetime.now(timezone.utc).isoformat()
 
@@ -373,7 +400,14 @@ def _jobs_for(request):
     with _db() as con:
         rows = con.execute("SELECT data FROM clips WHERE owner=? ORDER BY id DESC",
                            (_owner_id(request),)).fetchall()
-    return [json.loads(row["data"]) for row in rows]
+    jobs = [json.loads(row["data"]) for row in rows]
+    if STORAGE_ENABLED:
+        for job in jobs:
+            info = storage_policy.file_info(_owner_id(request),CLIP_DIR / (job.get("clip_file") or f"clip-{job['id']}.mp4"))
+            job["media_available"] = bool(info and info["state"]=="ready")
+            job["media_expires_at"] = info["expires"] if info else None
+            job["media_protected"] = protected(job)
+    return jobs
 
 
 def _save_job(job, con=None):
@@ -658,7 +692,7 @@ def _headers(request: Request):
 def _job_clip_path(job: dict) -> Path:
     preview = job.get("preview_url") or ""
     name = job.get("clip_file") or Path(urlsplit(preview).path).name
-    path = media.get(CLIP_DIR / name) if name else None
+    path = _media_get(CLIP_DIR / name,job["owner_id"]) if name else None
     if not path:
         raise HTTPException(409, "O arquivo do corte não está disponível para publicação.")
     return path
@@ -1047,7 +1081,10 @@ async def join_standalone_sources(request: Request, files: list[UploadFile] = Fi
         raise HTTPException(429, "Já estamos juntando vídeos. Tente novamente em instantes.")
     video_id = "local_" + uuid.uuid4().hex
     target = SOURCE_DIR / f"upload-{uuid.uuid4().hex}.mp4"
+    reservation = "upload-"+uuid.uuid4().hex
+    original = target
     try:
+        await run_in_threadpool(storage_policy.reserve_upload,reservation,_owner_id(request),MAX_JOIN_BYTES)
         with tempfile.TemporaryDirectory(prefix="cpm-join-", dir=SOURCE_DIR) as folder:
             paths = []
             total = 0
@@ -1066,20 +1103,21 @@ async def join_standalone_sources(request: Request, files: list[UploadFile] = Fi
             except (subprocess.SubprocessError, OSError) as exc:
                 raise HTTPException(422, "Não foi possível juntar os vídeos. Verifique os arquivos.") from exc
             result.replace(target)
-        await run_in_threadpool(media.save, target)
+        target = await run_in_threadpool(storage_policy.save,target,_owner_id(request),reservation,None,True)
         with _db() as con:
             con.execute("INSERT INTO sources(owner,video_id,filename) VALUES(?,?,?)",
                         (_owner_id(request), video_id, target.name))
     except Exception:
-        target.unlink(missing_ok=True)
+        original.unlink(missing_ok=True)
         raise
     finally:
         _join_lock.release()
+        await run_in_threadpool(storage_policy.release,reservation)
         for file in files:
             await file.close()
     return {"ok": True, "video_id": video_id, "source_mode": "upload",
             "source_url": f"/media/sources/{target.name}", "duration_seconds": round(duration, 2),
-            "filename": "Vídeos unidos.mp4"}
+            "filename": "Vídeos unidos.mp4", "expires_at": _storage_expiry(_owner_id(request),target)}
 
 
 async def _save_uploaded_source(request, video_id, file):
@@ -1087,20 +1125,26 @@ async def _save_uploaded_source(request, video_id, file):
         raise HTTPException(401, "Faça login para enviar seu vídeo.")
     ext = _safe_source_extension(file.filename)
     target = SOURCE_DIR / f"upload-{uuid.uuid4().hex}{ext}"
+    reservation = "upload-"+uuid.uuid4().hex
+    original = target
     try:
+        await run_in_threadpool(storage_policy.reserve_upload,reservation,_owner_id(request),min(file.size if file.size is not None else MAX_SOURCE_UPLOAD_BYTES,MAX_SOURCE_UPLOAD_BYTES))
         await _stream_source_upload(file, target)
         duration = await run_in_threadpool(_duration_seconds, target)
-        await run_in_threadpool(media.save, target)
+        target = await run_in_threadpool(storage_policy.save,target,_owner_id(request),reservation,None,True)
         with _db() as con:
             con.execute("""INSERT INTO sources(owner,video_id,filename) VALUES(?,?,?)
                            ON CONFLICT(owner,video_id) DO UPDATE SET filename=excluded.filename""",
                         (_owner_id(request), video_id, target.name))
     except Exception:
-        target.unlink(missing_ok=True)
+        original.unlink(missing_ok=True)
         raise
+    finally:
+        await file.close()
+        await run_in_threadpool(storage_policy.release,reservation)
     return {"ok": True, "video_id": video_id, "source_mode": "upload",
             "source_url": f"/media/sources/{target.name}", "duration_seconds": round(duration, 2),
-            "filename": file.filename}
+            "filename": file.filename, "expires_at": _storage_expiry(_owner_id(request),target)}
 
 
 async def _stream_source_upload(file: UploadFile, target: Path):
@@ -1136,7 +1180,7 @@ def _source_path(request, video_id):
 
 def _uploaded_source(request, video_id):
     path = _source_path(request, video_id)
-    return media.get(path) if path else None
+    return _media_get(path,_owner_id(request)) if path else None
 
 
 def _require_source(request, video_id):
@@ -1759,7 +1803,7 @@ def _make_clip(
         if not temporary.is_file() or temporary.stat().st_size < 1000:
             raise HTTPException(422, "O arquivo do corte não foi gerado corretamente.")
         temporary.replace(output)
-        media.save(output)
+        _persist_render_output(output)
     finally:
         temporary.unlink(missing_ok=True)
         if ass_path:
@@ -2098,7 +2142,7 @@ def edit_job(job_id: int, body: JobEditCreate, request: Request):
     if not job: raise HTTPException(404,"Corte não encontrado.")
     if job.get("format", "short") != "short":
         raise HTTPException(422, "Editor de aprovação disponível para cortes no formato 9:16.")
-    if job.get("publication") or job.get("status") == "Descartado":
+    if job.get("publication") or job.get("status") == "Descartado" or (STORAGE_ENABLED and protected(job)):
         raise HTTPException(409, "Este corte não pode mais ser editado.")
     lines=[re.sub(r"\s+"," ",str(x)).strip()[:160] for x in body.subtitle_lines if str(x).strip()]
     subs=list(job.get("subtitles") or [])
@@ -2122,7 +2166,7 @@ def edit_job(job_id: int, body: JobEditCreate, request: Request):
     if body.safe_zone in {"all","youtube","instagram","tiktok"}: job["safe_zone"]=body.safe_zone
     start=float(job.get("start_seconds",0)); end=float(job.get("end_seconds",start+1)); duration=max(1.0,end-start)
     video_id=str(job.get("source") or "")
-    section = media.get(SOURCE_DIR / job["source_file"]) if job.get("source_file") else _require_source(request, video_id)
+    section = _media_get(SOURCE_DIR / job["source_file"],_owner_id(request)) if job.get("source_file") else _require_source(request, video_id)
     if not section:
         raise HTTPException(409, "O arquivo original deste corte expirou.")
     focus = [] if job.get("layout_mode") == "gameplay" else job.get("focus_sequence", [])
@@ -2190,7 +2234,7 @@ def _attach_cover(job, clip, kind):
             if not image.startswith(b"\xff\xd8") or len(image) > 8_000_000:
                 raise ValueError("Formato ou tamanho de capa inválido.")
             output.write_bytes(image)
-        media.save(output)
+        _persist_render_output(output)
         job["cover_url"] = f"/media/clips/{output.name}"
     except Exception as exc:
         log.warning("Falha na capa do corte %s (%s)", job["id"], type(exc).__name__)
@@ -2471,7 +2515,7 @@ def create_job(body, request):
         for index in range(len(jobs)+1):
             for name in (f"clip-{_clip_id(index)}.mp4", f"cover-{_clip_id(index)}.jpg"):
                 try:
-                    media.delete(CLIP_DIR / name)
+                    if not STORAGE_ENABLED: media.delete(CLIP_DIR / name)
                 except Exception:
                     pass
         raise
@@ -2523,6 +2567,7 @@ def _sweep_media():
         con.execute("DELETE FROM analyses WHERE updated<?", (time.time()-7*86400,))
         con.execute("DELETE FROM processing WHERE status IN ('done','failed') AND created<?",
                     (time.time()-14*86400,))
+    if STORAGE_ENABLED: storage_policy.cleanup()
     media.sweep(
         int(os.getenv("MEDIA_LOCAL_TTL_SECONDS", "604800")),
         int(os.getenv("MEDIA_CACHE_TTL_SECONDS", "21600")),
@@ -2530,10 +2575,19 @@ def _sweep_media():
     )
 
 
+def _storage_admission(con,task,owner,kind,payload):
+    body = payload.get("body",payload)
+    if kind == "automatic":
+        size = int(body.get("quantity",3))* (int(body.get("max_seconds",60))*1_500_000+8_000_000)
+    elif kind in {"edit","guided"}:
+        size = int(max(1, float(body.get("end_seconds",60))-float(body.get("start_seconds",0))))*1_500_000+8_000_000
+    else: size = 0
+    storage_policy.reserve(con,task,owner,size,task_id=task)
+
 processing = ProcessingQueue(_db, DATABASE_URL, DB_PATH.with_suffix(".worker.lock"),
     lambda context: JOB_CONTEXT.encrypt(json.dumps(context).encode()).decode(),
     lambda context: json.loads(JOB_CONTEXT.decrypt(context.encode())),
-    _execute_processing, _sweep_media)
+    _execute_processing, _sweep_media, _storage_admission if STORAGE_ENABLED else None)
 
 
 def _enqueue(request, kind, payload):
@@ -2624,7 +2678,7 @@ def approve_job(job_id: int, request: Request):
         raise HTTPException(401, "Faça login.")
     job = _owned_job(request, job_id)
     if job:
-        if job.get("publication") or job.get("status") == "Descartado":
+        if job.get("publication") or job.get("status") == "Descartado" or (STORAGE_ENABLED and protected(job)):
             raise HTTPException(409, "Este corte não está disponível para aprovação.")
         _job_clip_path(job)
         job["status"] = "Aprovado para publicação"
@@ -2639,8 +2693,8 @@ def restore_approval(job_id: int, request: Request):
         raise HTTPException(401, "Faça login.")
     job = _owned_job(request, job_id)
     if job:
-        if job.get("publication"):
-            raise HTTPException(409, "Este conteúdo já foi publicado.")
+        if job.get("publication") or (STORAGE_ENABLED and protected(job)):
+            raise HTTPException(409, "Este conteúdo já foi publicado ou aguarda confirmação.")
         job["status"] = "Pronto para aprovação"
         _save_job(job)
         return job
@@ -2653,8 +2707,8 @@ def reject_job(job_id: int, request: Request):
         raise HTTPException(401, "Faça login.")
     job = _owned_job(request, job_id)
     if job:
-        if job.get("publication"):
-            raise HTTPException(409, "Este conteúdo já foi publicado.")
+        if job.get("publication") or (STORAGE_ENABLED and protected(job)):
+            raise HTTPException(409, "Este conteúdo já foi publicado ou aguarda confirmação.")
         job["status"] = "Descartado"
         _save_job(job)
         return job
@@ -2671,7 +2725,7 @@ def list_publications(request: Request):
         status = job.get("status", "")
         if status == "Aprovado para publicação":
             ready.append(job)
-        elif status in {"Agendado", "Publicado", "Enviado ao YouTube"}:
+        elif status in {"Agendado", "Publicado", "Enviado ao YouTube", "Publicação parcial", "Publicando"}:
             history.append(job)
     return {"ready": ready, "history": history}
 
@@ -2688,7 +2742,11 @@ def publication_media(job_id: int, filename: str, expires: int, signature: str):
             not 0 < expires - time.time() <= 900 or
             not hmac.compare_digest(signature, _publication_signature(job_id, filename, expires))):
         raise HTTPException(404, "Arquivo não encontrado.")
-    path = media.get(CLIP_DIR / filename)
+    with _db() as con:
+        row=con.execute("SELECT owner,data FROM clips WHERE id=?",(job_id,)).fetchone()
+    if not row or (json.loads(row["data"]).get("clip_file") or f"clip-{job_id}.mp4") != filename:
+        raise HTTPException(404,"Arquivo não encontrado.")
+    path = _media_get(CLIP_DIR / filename,row["owner"])
     if not path:
         raise HTTPException(404, "Arquivo não encontrado.")
     return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, no-store"})
@@ -2696,6 +2754,11 @@ def publication_media(job_id: int, filename: str, expires: int, signature: str):
 
 @app.post("/api/publications/{job_id}/publish")
 def publish_job(job_id: int, body: PublicationCreate, request: Request):
+    if not _owner_id(request): raise HTTPException(401,"Faça login.")
+    with storage_policy.lease(_owner_id(request),f"publish-{job_id}"):
+        return _publish_job(job_id,body,request)
+
+def _publish_job(job_id,body,request):
     if not request.session.get("user"):
         raise HTTPException(401, "Faça login.")
     if not request.session.get("youtube_access_token"):
@@ -2732,11 +2795,15 @@ def publish_job(job_id: int, body: PublicationCreate, request: Request):
         "status": status,
     }
     clip_path = _job_clip_path(job)
+    if STORAGE_ENABLED:
+        job["status"]="Publicando"
+        _save_job(job)
     result = _youtube_upload(request, clip_path, metadata)
     youtube_id = result.get("id")
     published_status = result.get("status", {}).get("privacyStatus", status["privacyStatus"])
     publication = {
         "youtube_id": youtube_id,
+        "upload_status": result.get("status",{}).get("uploadStatus"),
         "youtube_url": f"https://www.youtube.com/watch?v={youtube_id}" if youtube_id else None,
         "title": body.title.strip(),
         "description": body.description.strip(),
@@ -2750,8 +2817,43 @@ def publish_job(job_id: int, body: PublicationCreate, request: Request):
     return job
 
 
+@app.post("/api/publications/{job_id}/refresh-status")
+def refresh_publication_status(job_id: int, request: Request):
+    job=_owned_job(request,job_id)
+    if not job: raise HTTPException(404,"Conteúdo não encontrado.")
+    with storage_policy.lease(_owner_id(request),f"publish-{job_id}"):
+        job=_owned_job(request,job_id)
+        pub=job.get("publication") or {}
+        results=job.get("publications") or {}
+        yid=pub.get("youtube_id") or (results.get("youtube") or {}).get("id")
+        if not yid: raise HTTPException(409,"Sem publicação no YouTube para conferir.")
+        token=request.session.get("youtube_access_token")
+        if not token: raise HTTPException(401,"Reconecte o YouTube.")
+        response=requests.get("https://www.googleapis.com/youtube/v3/videos",params={"part":"status","id":yid},headers={"Authorization":"Bearer "+token},timeout=15)
+        if not response.ok: raise HTTPException(502,"Não foi possível confirmar a situação no YouTube.")
+        items=response.json().get("items",[])
+        if not items: raise HTTPException(409,"Publicação não confirmada.")
+        status=items[0].get("status",{})
+        if status.get("uploadStatus")=="processed":
+            pub["upload_status"]="processed"
+            if results.get("youtube"):
+                results["youtube"]["status"]="processed"
+                pub["platforms"]=results
+            if not pub.get("publish_at") or status.get("privacyStatus")=="public":
+                pub["publish_at"]=None
+                job["status"]="Publicado"
+            job["publication"]=pub
+            if results: job["publications"]=results
+            _save_job(job)
+    return job
+
 @app.post("/api/publications/{job_id}/multi-publish")
 def multi_publish_job(job_id: int, body: MultiPublicationCreate, request: Request):
+    if not _owner_id(request): raise HTTPException(401,"Faça login.")
+    with storage_policy.lease(_owner_id(request),f"publish-{job_id}"):
+        return _multi_publish_job(job_id,body,request)
+
+def _multi_publish_job(job_id,body,request):
     if not request.session.get("user"): raise HTTPException(401,"Faça login.")
     job=_owned_job(request,job_id)
     if not job: raise HTTPException(404,"Conteúdo não encontrado.")
@@ -2760,7 +2862,19 @@ def multi_publish_job(job_id: int, body: MultiPublicationCreate, request: Reques
     if not platforms: raise HTTPException(422,"Selecione ao menos uma plataforma.")
     if body.publish_at and any(p != "youtube" for p in platforms): raise HTTPException(422,"Nesta beta, o agendamento automático está disponível apenas para YouTube. Instagram e TikTok publicam imediatamente.")
     results={}; clip_path=_job_clip_path(job); caption=(body.description.strip() or body.title.strip())
+    def persist_attempt(platform):
+        if STORAGE_ENABLED:
+            job["status"]="Publicando"
+            job["selected_publication_platforms"]=platforms
+            results[platform]={"ok":False,"status":"STARTED"}
+            job["publications"]=results
+            _save_job(job)
+    def persist_result():
+        if STORAGE_ENABLED:
+            job["publications"]=results
+            _save_job(job)
     if "youtube" in platforms:
+        persist_attempt("youtube")
         if not request.session.get("youtube_access_token"): results["youtube"]={"ok":False,"error":"YouTube não conectado"}
         else:
             try:
@@ -2768,19 +2882,27 @@ def multi_publish_job(job_id: int, body: MultiPublicationCreate, request: Reques
                 if body.publish_at:
                     dt=datetime.fromisoformat(body.publish_at.replace("Z","+00:00")); status["publishAt"]=dt.astimezone(timezone.utc).isoformat().replace("+00:00","Z")
                 y=_youtube_upload(request,clip_path,{"snippet":{"title":body.title.strip(),"description":body.description.strip(),"categoryId":"22"},"status":status})
-                results["youtube"]={"ok":True,"id":y.get("id"),"url":f"https://www.youtube.com/watch?v={y.get('id')}" if y.get("id") else None}
-            except HTTPException as e: results["youtube"]={"ok":False,"error":str(e.detail)}
+                results["youtube"]={"ok":True,"status":y.get("status",{}).get("uploadStatus"),"id":y.get("id"),"url":f"https://www.youtube.com/watch?v={y.get('id')}" if y.get("id") else None}
+            except HTTPException as e: results["youtube"]={"ok":False,"status":"UNKNOWN" if STORAGE_ENABLED else "FAILED","error":str(e.detail)}
+    persist_result()
     if "instagram" in platforms:
+        persist_attempt("instagram")
         try: results["instagram"]={"ok":True,**_instagram_publish(request,job,caption)}
-        except HTTPException as e: results["instagram"]={"ok":False,"error":str(e.detail)}
+        except HTTPException as e: results["instagram"]={"ok":False,"status":"UNKNOWN" if STORAGE_ENABLED else "FAILED","error":str(e.detail)}
+    persist_result()
     if "tiktok" in platforms:
+        persist_attempt("tiktok")
         try: results["tiktok"]={"ok":True,**_tiktok_publish(request,clip_path,caption,body.tiktok_privacy)}
-        except HTTPException as e: results["tiktok"]={"ok":False,"error":str(e.detail)}
+        except HTTPException as e: results["tiktok"]={"ok":False,"status":"UNKNOWN" if STORAGE_ENABLED else "FAILED","error":str(e.detail)}
+    persist_result()
+    job["selected_publication_platforms"]=platforms
     job["publications"]=results
     successful=[k for k,v in results.items() if v.get("ok")]
     if successful:
-        job["status"]="Agendado" if body.publish_at else "Publicado"
+        job["status"]="Agendado" if body.publish_at else ("Publicação parcial" if STORAGE_ENABLED and len(successful)!=len(platforms) else "Publicado")
         job["publication"]={"platforms":results,"title":body.title.strip(),"description":body.description.strip(),"publish_at":body.publish_at,"uploaded_at":datetime.now(timezone.utc).isoformat()}
+    elif STORAGE_ENABLED:
+        job["status"]="Publicação parcial" if protected(job) else "Aprovado para publicação"
     _save_job(job)
     return {"job":job,"results":results}
 
@@ -2892,7 +3014,7 @@ def protected_media(media_path: str, request: Request):
         allowed = job and (job.get("cover_url") == f"/media/clips/{filename}" if kind == "cover"
                            else (job.get("clip_file") or f"clip-{job['id']}.mp4") == filename)
         if allowed:
-            target = media.get(CLIP_DIR / filename)
+            target = _media_get(CLIP_DIR / filename,_owner_id(request))
     source = re.fullmatch(r"sources/(upload-[a-f0-9]{32}\.[a-z0-9]+)", media_path)
     if source:
         filename = source.group(1)
@@ -2900,15 +3022,69 @@ def protected_media(media_path: str, request: Request):
             allowed = con.execute("SELECT 1 FROM sources WHERE owner=? AND filename=?",
                                   (_owner_id(request), filename)).fetchone()
         if allowed:
-            target = media.get(SOURCE_DIR / filename)
+            target = _media_get(SOURCE_DIR / filename,_owner_id(request))
     legacy = re.fullmatch(r"sources/(local_[a-f0-9]{32})\.upload\.[a-z0-9]+", media_path)
     if legacy:
         resolved = _source_path(request, legacy.group(1))
         if resolved and resolved.name == Path(media_path).name:
-            target = media.get(resolved)
+            target = _media_get(resolved,_owner_id(request))
     if not target:
         raise HTTPException(404, "Arquivo não encontrado ou expirado.")
     return FileResponse(str(target))
+
+@app.get("/api/storage/files")
+def storage_files(request: Request):
+    owner=_owner_id(request)
+    if not owner: raise HTTPException(401,"Faça login.")
+    if not STORAGE_ENABLED: return {"enabled":False,"files":[]}
+    with storage_policy.locked() as con:
+        paths=storage_policy._protected_paths(storage_policy._jobs(con,owner))
+        rows=[dict(r) for r in con.execute("SELECT path,size_bytes,expires,state FROM storage_files WHERE owner=? ORDER BY expires",(owner,)).fetchall()]
+    return {"enabled":True,"files":[{**r,"protected":r["path"] in paths} for r in rows]}
+
+@app.get("/api/storage/download/{kind}/{filename}")
+def storage_download(kind: str,filename: str,request: Request):
+    owner=_owner_id(request)
+    if not owner: raise HTTPException(401,"Faça login.")
+    if not STORAGE_ENABLED or kind not in {"sources","clips"} or not re.fullmatch(r"[a-zA-Z0-9_.-]+",filename) or filename in {".",".."}:
+        raise HTTPException(404,"Arquivo não encontrado.")
+    path=_media_get(MEDIA_DIR/kind/filename,owner)
+    if not path: raise HTTPException(404,"Arquivo não encontrado.")
+    return FileResponse(path,filename=filename)
+
+class StorageDelete(BaseModel):
+    path: str
+
+@app.post("/api/storage/files/delete")
+def storage_delete(body: StorageDelete,request: Request):
+    owner=_owner_id(request)
+    if not owner: raise HTTPException(401,"Faça login.")
+    if not STORAGE_ENABLED or not re.fullmatch(r"(sources|clips)/[a-zA-Z0-9_.-]+",body.path) or Path(body.path).name in {".",".."}: raise HTTPException(422,"Arquivo inválido.")
+    return storage_policy.cleanup(body.path,owner)
+
+@app.get("/api/admin/storage")
+def admin_storage(request: Request):
+    _require_master(request)
+    return storage_policy.summary()
+
+@app.post("/api/admin/storage/settings")
+def admin_storage_settings(body: dict,request: Request):
+    _require_master(request)
+    if not STORAGE_ENABLED: raise HTTPException(409,"Política desativada.")
+    try: return storage_policy.update(body)
+    except ValueError as e: raise HTTPException(422,str(e))
+
+@app.post("/api/admin/storage/cleanup")
+def admin_storage_cleanup(request: Request):
+    _require_master(request)
+    return storage_policy.cleanup()
+
+@app.post("/api/internal/storage/cleanup")
+def external_storage_cleanup(request: Request):
+    secret=os.getenv("CPM_STORAGE_CLEANUP_SECRET","")
+    if not secret or not hmac.compare_digest(request.headers.get("Authorization",""),"Bearer "+secret):
+        raise HTTPException(404,"Não encontrado.")
+    return storage_policy.cleanup()
 
 if FRONTEND_DIR.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
