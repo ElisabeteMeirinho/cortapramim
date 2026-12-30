@@ -58,6 +58,7 @@ class Media:
     def __init__(self, root):
         self.root = root
         self.bucket = os.getenv("MEDIA_S3_BUCKET")
+        self.versioned = (os.getenv("MEDIA_S3_ENDPOINT") or "").rstrip("/").endswith(".backblazeb2.com")
 
     def verify(self):
         if not self.bucket or not os.getenv("MEDIA_S3_ENDPOINT"):
@@ -75,7 +76,33 @@ class Media:
                 str(path), self.bucket, self.key(path),
                 Config=TransferConfig(use_threads=False),
             )
+            if self.versioned:
+                self._purge_versions(path, keep_latest=True)
         return path
+
+    def _versions(self, path):
+        key = self.key(path)
+        client = object_client()
+        entries = []
+        for page in client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=key):
+            entries.extend((v, False) for v in page.get("Versions", []) if v["Key"] == key)
+            entries.extend((v, True) for v in page.get("DeleteMarkers", []) if v["Key"] == key)
+        return entries
+
+    def _purge_versions(self, path, keep_latest=False):
+        client = object_client()
+        versions = self._versions(path)
+        if keep_latest and sum(v.get("IsLatest") is True and not marker for v, marker in versions) != 1:
+            raise RuntimeError("Não foi possível confirmar a última versão do arquivo remoto.")
+        for entry, marker in sorted(versions, key=lambda item: bool(item[0].get("IsLatest"))):
+            if keep_latest and entry.get("IsLatest"): continue
+            client.delete_object(Bucket=self.bucket, Key=entry["Key"], VersionId=entry["VersionId"])
+        remaining = self._versions(path)
+        if keep_latest:
+            if len(remaining) != 1 or remaining[0][1] or not remaining[0][0].get("IsLatest"):
+                raise RuntimeError("Versões antigas ainda presentes no armazenamento remoto.")
+        elif remaining:
+            raise RuntimeError("Exclusão remota incompleta.")
 
     def get(self, path):
         if path.is_file():
@@ -107,7 +134,10 @@ class Media:
 
     def delete(self, path):
         if self.bucket:
-            object_client().delete_object(Bucket=self.bucket, Key=self.key(path))
+            if self.versioned:
+                self._purge_versions(path)
+            else:
+                object_client().delete_object(Bucket=self.bucket, Key=self.key(path))
         path.unlink(missing_ok=True)
 
     def sweep(self, max_age, cache_age, protected):

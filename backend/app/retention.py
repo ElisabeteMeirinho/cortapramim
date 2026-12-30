@@ -200,7 +200,10 @@ class StoragePolicy:
                 raise HTTPException(409,"Arquivo indisponível para gravação.")
             rr=con.execute("SELECT size_bytes FROM storage_reservations WHERE id=? AND owner=?",(reservation,owner)).fetchone() if reservation else None
             reserved=int(rr["size_bytes"]) if rr else 0
-            delta=max(0,size-(int(prior["size_bytes"]) if prior else 0))
+            old_size=int(prior["size_bytes"]) if prior else 0
+            versioned=getattr(self.media,"versioned",False)
+            delta=size if versioned else max(0,size-old_size)
+            pending_size=old_size+size if versioned else max(size,old_size)
             self._admit(con,max(0,delta-reserved))
             consume=min(delta,reserved)
             if consume:
@@ -212,7 +215,7 @@ class StoragePolicy:
             con.execute("""INSERT INTO storage_files(path,owner,size_bytes,created,expires,state,digest,task_id)
                 VALUES(?,?,?,?,?,'pending',?,?) ON CONFLICT(path) DO UPDATE SET
                 size_bytes=excluded.size_bytes,state='pending',digest=excluded.digest,task_id=excluded.task_id""",
-                (key,owner,max(size,int(prior["size_bytes"]) if prior else 0),time.time(),expires,digest,task_id))
+                (key,owner,pending_size,time.time(),expires,digest,task_id))
         # Pending remains counted on failure or process crash: never report unverified free space.
         self.media.save(path)
         self.record_op("A", 1 if size<8*1024*1024 else 2+(size+8*1024*1024-1)//(8*1024*1024))
@@ -293,6 +296,22 @@ class StoragePolicy:
                      json.dumps({"deleted":count,"bytes":bytes_deleted,"failed":failed})))
         return {"deleted":count,"bytes":bytes_deleted,"failed":failed,"enabled":True}
 
+    def reserve_download(self, size):
+        """Conservative UTC daily estimate, counting attempts before transfer."""
+        if not self.enabled or not getattr(self.media,"versioned",False): return
+        with self.locked() as con:
+            day=time.strftime("%Y-%m-%d",time.gmtime())
+            caps={"download_bytes":900_000_000,"B":2250}
+            # Estimate two or more calls, including ranged reads on large objects.
+            increments={"download_bytes":int(size),"B":2+(int(size)+8*1024*1024-1)//(8*1024*1024)}
+            for cls,n in increments.items():
+                row=con.execute("SELECT count FROM storage_ops WHERE period=? AND class=?",(day,cls)).fetchone()
+                if (int(row["count"]) if row else 0)+n > caps[cls]:
+                    raise HTTPException(429,"Limite diário preventivo de downloads atingido. Tente novamente amanhã.")
+            for cls,n in increments.items():
+                con.execute("""INSERT INTO storage_ops(period,class,count) VALUES(?,?,?)
+                    ON CONFLICT(period,class) DO UPDATE SET count=storage_ops.count+excluded.count""",(day,cls,n))
+
     def summary(self):
         if not self.enabled: return {"enabled":False}
         with self.locked() as con:
@@ -305,8 +324,9 @@ class StoragePolicy:
             stats=con.execute("SELECT pg_database_size(current_database()) n").fetchone()["n"] if self.db_url else None
             history=[{**dict(x),"details":json.loads(x["details"])} for x in con.execute("SELECT * FROM storage_events ORDER BY created DESC LIMIT 20").fetchall()]
             ops={x["class"]:x["count"] for x in con.execute("SELECT class,count FROM storage_ops WHERE period=?",(time.strftime("%Y-%m",time.gmtime()),)).fetchall()}
+            daily={x["class"]:x["count"] for x in con.execute("SELECT class,count FROM storage_ops WHERE period=?",(time.strftime("%Y-%m-%d",time.gmtime()),)).fetchall()}
             mode,days=tier(cfg,used+reserved)
-            return {"enabled":True,"settings":cfg,"used_bytes":used,"reserved_bytes":reserved,"available_bytes":max(0,cfg["capacity_bytes"]-used-reserved),"percent":round(100*(used+reserved)/cfg["capacity_bytes"],2),"mode":mode,"retention_days":days,"users":rows,"files":len(files),"protected":sum(f["path"] in protected_paths for f in files),"awaiting_delete":sum(f["state"]=="deleting" or f["expires"]<=now for f in files if f["path"] not in protected_paths),"history":history,"db_bytes":stats,"operations":ops,"operation_scope":"application_estimate"}
+            return {"enabled":True,"settings":cfg,"used_bytes":used,"reserved_bytes":reserved,"available_bytes":max(0,cfg["capacity_bytes"]-used-reserved),"percent":round(100*(used+reserved)/cfg["capacity_bytes"],2),"mode":mode,"retention_days":days,"users":rows,"files":len(files),"protected":sum(f["path"] in protected_paths for f in files),"awaiting_delete":sum(f["state"]=="deleting" or f["expires"]<=now for f in files if f["path"] not in protected_paths),"history":history,"db_bytes":stats,"operations":ops,"daily_operations":daily,"provider":"Backblaze B2" if getattr(self.media,"versioned",False) else "S3","download_cap_bytes":900_000_000 if getattr(self.media,"versioned",False) else None,"operation_scope":"application_estimate"}
 
     def record_op(self,cls,count=1):
         if self.enabled:

@@ -60,7 +60,7 @@ async def lifespan(app):
         await run_in_threadpool(worker.join, 2)
 
 
-APP_VERSION = "10.26.0"
+APP_VERSION = "10.26.1"
 app = FastAPI(title="Corta Pra Mim API", version=APP_VERSION, lifespan=lifespan)
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 FRONTEND_URL = (os.getenv("FRONTEND_URL") or RENDER_URL or "http://127.0.0.1:5500").rstrip("/")
@@ -139,6 +139,7 @@ def _media_get(path, owner):
     info = storage_policy.file_info(owner,path)
     if not info or info["state"] != "ready": return None
     cold = not path.is_file()
+    if cold: storage_policy.reserve_download(info["size_bytes"])
     result = media.get(path)
     if cold and result: storage_policy.record_op("B",2)
     return result
